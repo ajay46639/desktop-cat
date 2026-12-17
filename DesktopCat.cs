@@ -1741,6 +1741,7 @@ namespace MarmaladeDesktopCat
         Hidden,
         Peek,
         ChaseMouse,
+        PounceCursor,
         SwatCursor,
         BatIcon,
         PressBell,
@@ -1770,6 +1771,7 @@ namespace MarmaladeDesktopCat
         BellyRoll,
         CursorFollow,
         StalkPounce,
+        StablePounce,
         SwatCursor,
         HopIcons,
         BatIcon,
@@ -1902,6 +1904,16 @@ namespace MarmaladeDesktopCat
         private float headShiftX = 0f, headShiftY = 0f;
         private float earSwivelOffset = 0f;
         private float cursorBehindTimer = 0f;
+        private Point stableAnchor = Point.Empty;
+        private float stableDuration = 0f;
+        private float stableThresholdSec = 2.4f;
+        private int pouncePhase = 0; // 0: LockOn, 1: BackStep, 2: StalkWiggle, 3: SprintRunUp, 4: JumpFlight, 5: OutcomeCheck
+        private float pounceTimer = 0f;
+        private Point pounceTargetSpot = Point.Empty;
+        private float pounceBackTargetX = 0f;
+        private float pounceRunStartX = 0f;
+        private bool pounceAimedEmptyAir = false;
+        private bool pounceCheckOutcomeOnFall = false;
         private float tailBalanceOffset = 0f;
         private float slowBlinkTimer = 0f;
         private float cursorFollowTimer = 0f;
@@ -2011,6 +2023,7 @@ namespace MarmaladeDesktopCat
             actionCooldowns[CatAction.VisitWindow] = (float)rng.Next(40, 110);
             actionCooldowns[CatAction.ClimbWindow] = (float)rng.Next(35, 90);
             actionCooldowns[CatAction.LedgeDangle] = 45f;
+            actionCooldowns[CatAction.StablePounce] = 18f;
             actionCooldowns[CatAction.Groom] = 30f;
             actionCooldowns[CatAction.Stretch] = 35f;
             actionCooldowns[CatAction.BellyRoll] = 50f;
@@ -2769,6 +2782,18 @@ namespace MarmaladeDesktopCat
                 cursorStillTimer += dt;
             }
 
+            // Lightweight cursor stability tracker for natural run-up pounce
+            if (Math.Abs(cp.X - stableAnchor.X) <= 8 && Math.Abs(cp.Y - stableAnchor.Y) <= 8)
+            {
+                stableDuration += dt;
+            }
+            else
+            {
+                stableAnchor = new Point(cp.X, cp.Y);
+                stableDuration = 0f;
+                stableThresholdSec = 1.8f + (float)(rng.NextDouble() * 1.8);
+            }
+
             // Determine click-through state based on Z-order occlusion at cursor!
             int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
             bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
@@ -2793,6 +2818,7 @@ namespace MarmaladeDesktopCat
             if (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf ||
                 state == CatState.Groom || state == CatState.Peek || state == CatState.SwatCursor ||
                 state == CatState.ChaseMouse || state == CatState.PressBell || state == CatState.Walk ||
+                (state == CatState.PounceCursor && pouncePhase <= 2) ||
                 (state == CatState.HangEdge && hangSubPhase == 0))
             {
                 desiredTrackW = 1.0f;
@@ -2926,6 +2952,17 @@ namespace MarmaladeDesktopCat
                         // Woken gently from nap by close wave
                         SwitchState(CatState.Stretch, 2.4f);
                     }
+                }
+            }
+
+            // Stable-cursor pounce trigger when user leaves cursor still within pounce range
+            if (!cursorOccluded && stableDuration >= stableThresholdSec && CanStartStableCursorPounce(cp, wa))
+            {
+                stableDuration = 0f;
+                stableThresholdSec = 1.8f + (float)(rng.NextDouble() * 1.8);
+                if (rng.NextDouble() < 0.72)
+                {
+                    BeginStableCursorPounce(cp);
                 }
             }
 
@@ -3301,6 +3338,15 @@ namespace MarmaladeDesktopCat
                         else
                         {
                             // Phase 2: Landing recovery
+                            if (afterJumpState == CatState.PounceCursor && pounceAimedEmptyAir)
+                            {
+                                pounceAimedEmptyAir = false;
+                                pounceCheckOutcomeOnFall = true;
+                                vx = facing * 45f;
+                                vy = 25f;
+                                SwitchState(CatState.Fall, 4f);
+                                break;
+                            }
                             jumpPhaseTimer -= dt;
                             if (jumpPhaseTimer <= 0f)
                             {
@@ -3336,7 +3382,8 @@ namespace MarmaladeDesktopCat
                                         roomVisitTimer = (float)rng.Next(20, 44);
                                         catY = ridingRect.Top;
                                         isPerchedOnIcon = false;
-                                        SwitchState(afterJumpState, (float)rng.Next(5, 14));
+                                        if (afterJumpState == CatState.PounceCursor) pouncePhase = 5;
+                                        SwitchState(afterJumpState, (afterJumpState == CatState.PounceCursor) ? 0.9f : (float)rng.Next(5, 14));
                                         break;
                                     }
                                 }
@@ -3347,7 +3394,8 @@ namespace MarmaladeDesktopCat
                                 {
                                     if (HandleApproachArrival()) break;
                                 }
-                                SwitchState(afterJumpState, (float)rng.Next(4, 12));
+                                if (afterJumpState == CatState.PounceCursor) pouncePhase = 5;
+                                SwitchState(afterJumpState, (afterJumpState == CatState.PounceCursor) ? 0.9f : (float)rng.Next(4, 12));
                             }
                         }
                     }
@@ -3374,7 +3422,16 @@ namespace MarmaladeDesktopCat
                             roomVisitTimer = (float)rng.Next(18, 40);
                             isPerchedOnIcon = false;
                             squashX = 1.28f; squashY = 0.74f;
-                            SwitchState(CatState.Sit, 4.0f);
+                            if (pounceCheckOutcomeOnFall)
+                            {
+                                pounceCheckOutcomeOnFall = false;
+                                pouncePhase = 5;
+                                SwitchState(CatState.PounceCursor, 0.9f);
+                            }
+                            else
+                            {
+                                SwitchState(CatState.Sit, 4.0f);
+                            }
                             break;
                         }
                     }
@@ -3387,7 +3444,16 @@ namespace MarmaladeDesktopCat
                         ridingHwnd = IntPtr.Zero;
                         isPerchedOnIcon = false;
                         squashX = 1.3f; squashY = 0.72f;
-                        SwitchState(CatState.Sit, 3.5f);
+                        if (pounceCheckOutcomeOnFall)
+                        {
+                            pounceCheckOutcomeOnFall = false;
+                            pouncePhase = 5;
+                            SwitchState(CatState.PounceCursor, 0.9f);
+                        }
+                        else
+                        {
+                            SwitchState(CatState.Sit, 3.5f);
+                        }
                     }
                     break;
 
@@ -3780,6 +3846,120 @@ namespace MarmaladeDesktopCat
                                 catY = floorY;
                                 SwitchState(CatState.Walk, 5.0f);
                                 PickWalkTargetOnCurrentSurface();
+                            }
+                        }
+                    }
+                    break;
+
+                case CatState.PounceCursor:
+                    {
+                        float s = settings.Scale;
+                        float surfMinX = (currentRoomHwnd != IntPtr.Zero) ? (ridingRect.Left + 24f * s) : (wa.Left + 24f * s);
+                        float surfMaxX = (currentRoomHwnd != IntPtr.Zero) ? (ridingRect.Right - 24f * s) : (wa.Right - 24f * s);
+                        float surfFloorY = GetCurrentSurfaceFloorY();
+
+                        if (pouncePhase == 0)
+                        {
+                            // LockOn (~0.35-0.55s)
+                            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+                            squashX = 1.08f; squashY = 0.92f;
+                            pounceTimer -= dt;
+                            if (pounceTimer <= 0f)
+                            {
+                                float hDist = Math.Abs(pounceTargetSpot.X - catX);
+                                float backX = catX - facing * (42f * s);
+                                if (hDist < 135f * s && backX >= surfMinX && backX <= surfMaxX)
+                                {
+                                    pouncePhase = 1; // RunUpBackStep
+                                    pounceBackTargetX = backX;
+                                }
+                                else
+                                {
+                                    pouncePhase = 2; // StalkWiggle
+                                    pounceTimer = 0.45f + (float)(rng.NextDouble() * 0.30);
+                                    TrySpeak(CatVoiceKind.Trill, false);
+                                }
+                            }
+                        }
+                        else if (pouncePhase == 1)
+                        {
+                            // RunUpBackStep: small step back for runway space
+                            float dx = pounceBackTargetX - catX;
+                            if (Math.Abs(dx) <= 6f * s)
+                            {
+                                vx = 0f;
+                                facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+                                pouncePhase = 2;
+                                pounceTimer = 0.45f + (float)(rng.NextDouble() * 0.30);
+                                TrySpeak(CatVoiceKind.Trill, false);
+                            }
+                            else
+                            {
+                                int moveDir = dx >= 0 ? 1 : -1;
+                                facing = moveDir;
+                                float spd = 82f * s;
+                                vx = moveDir * spd;
+                                catX = Clamp(catX + vx * dt, surfMinX, surfMaxX);
+                                walkDist += spd * dt;
+                            }
+                        }
+                        else if (pouncePhase == 2)
+                        {
+                            // StalkWiggle (~0.45-0.75s): low pounce crouch + butt wiggle
+                            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+                            vx = 0f;
+                            squashX = 1.15f; squashY = 0.80f;
+                            pounceTimer -= dt;
+                            if (pounceTimer <= 0f)
+                            {
+                                pouncePhase = 3; // SprintRunUp
+                                pounceRunStartX = catX;
+                                pounceTimer = 0.22f + (float)(rng.NextDouble() * 0.20);
+                            }
+                        }
+                        else if (pouncePhase == 3)
+                        {
+                            // SprintRunUp: explosive 40-75px run-up toward cursor X
+                            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+                            float spd = 235f * s;
+                            vx = facing * spd;
+                            catX = Clamp(catX + vx * dt, surfMinX, surfMaxX);
+                            walkDist += spd * dt * 1.4f;
+                            pounceTimer -= dt;
+
+                            float covered = Math.Abs(catX - pounceRunStartX);
+                            bool hitBoundary = (catX <= surfMinX + 2f || catX >= surfMaxX - 2f);
+                            if (pounceTimer <= 0f || covered >= 72f * s || hitBoundary || Math.Abs(pounceTargetSpot.X - catX) <= 52f * s)
+                            {
+                                LaunchStableCursorPounceJump(wa, surfFloorY);
+                            }
+                        }
+                        else
+                        {
+                            // Phase 5: OutcomeCheck after landing!
+                            if (stateTimer > 0.72f)
+                            {
+                                // Evaluate once right on landing
+                                bool caught = Dist(cp.X, cp.Y, pounceTargetSpot.X, pounceTargetSpot.Y) <= 54f * s;
+                                if (caught)
+                                {
+                                    happyBlinkTimer = 1.2f;
+                                    squashX = 1.18f; squashY = 0.84f;
+                                    fx.AddParticle(ParticleKind.Exclaim, cp.X, cp.Y - 14, rng.Next(-14, 15), -30, 0.6f, 11, Color.FromArgb(255, 200, 50));
+                                    TrySpeak(CatVoiceKind.Trill, false);
+                                    SwitchState(CatState.SwatCursor, 1.4f);
+                                    break;
+                                }
+                                else
+                                {
+                                    // Mouse moved away mid-jump -> confused cat!
+                                    fx.AddParticle(ParticleKind.Question, catX + facing * 8f * s, catY - 58f * s, 0, -24, 1.1f, 12, Color.FromArgb(255, 205, 80));
+                                    stateTimer = 0.65f;
+                                }
+                            }
+                            if (stateTimer <= 0f)
+                            {
+                                SwitchState(CatState.Sit, (float)rng.Next(4, 10));
                             }
                         }
                     }
@@ -4243,6 +4423,100 @@ namespace MarmaladeDesktopCat
                 if (d < bestD) { bestD = d; best = rooms[i]; }
             }
             return best;
+        }
+
+        private bool CanStartStableCursorPounce(NativeMethods.POINT cp, Rectangle wa)
+        {
+            if (isDragging || roomHidden || isPerchedOnIcon || clipActive) return false;
+            if (state != CatState.Idle && state != CatState.Sit && state != CatState.Loaf && state != CatState.Walk)
+                return false;
+            if (sleepiness >= 76f || energy <= 28f) return false;
+            if (GetCooldown(CatAction.StablePounce) > 0f) return false;
+
+            float s = settings.Scale;
+            if (currentRoomHwnd != IntPtr.Zero)
+            {
+                WindowRoom curWr = FindRoomByHwnd(currentRoomHwnd);
+                if (curWr == null || !curWr.IsSmallRoom || Math.Abs(catY - curWr.Rect.Top) >= 14f)
+                    return false;
+            }
+
+            float dx = Math.Abs(cp.X - catX);
+            if (dx < 110f * s || dx > 420f * s) return false;
+            if (catY - cp.Y > 250f * s) return false;
+            return true;
+        }
+
+        private void BeginStableCursorPounce(NativeMethods.POINT target)
+        {
+            SetCooldown(CatAction.StablePounce, 35f, 85f);
+            RecordAction(CatAction.StablePounce);
+            pounceTargetSpot = new Point(target.X, target.Y);
+            pounceAimedEmptyAir = false;
+            pounceCheckOutcomeOnFall = false;
+            isCursorFollowing = false;
+            approachGoal = ApproachGoal.None;
+            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+            pouncePhase = 0; // LockOn
+            pounceTimer = 0.35f + (float)(rng.NextDouble() * 0.20);
+            SwitchState(CatState.PounceCursor, 8f);
+        }
+
+        private void LaunchStableCursorPounceJump(Rectangle wa, float surfFloorY)
+        {
+            float s = settings.Scale;
+            float landX = Clamp(pounceTargetSpot.X, wa.Left + 26f * s, wa.Right - 26f * s);
+            float landY = surfFloorY;
+            bool toWin = false;
+            IntPtr winHwnd = IntPtr.Zero;
+            pounceAimedEmptyAir = false;
+
+            if (currentRoomHwnd != IntPtr.Zero)
+            {
+                landX = Clamp(pounceTargetSpot.X, ridingRect.Left + 22f * s, ridingRect.Right - 22f * s);
+                winHwnd = currentRoomHwnd;
+                toWin = true;
+            }
+            else
+            {
+                DesktopIconInfo ic = FindIconNearPoint(pounceTargetSpot.X, pounceTargetSpot.Y, 64f);
+                if (ic != null && Math.Abs(ic.ScreenPos.X + 28f - catX) <= 320f * s && catY - (ic.ScreenPos.Y + 6f) <= 250f * s)
+                {
+                    landX = ic.ScreenPos.X + 28f;
+                    landY = ic.ScreenPos.Y + 6f;
+                    targetIcon = ic;
+                    isPerchedOnIcon = true;
+                }
+                else
+                {
+                    bool foundLedge = false;
+                    for (int i = 0; i < rooms.Count; i++)
+                    {
+                        WindowRoom wr = rooms[i];
+                        if (wr.IsClimbable && pounceTargetSpot.X >= wr.Rect.Left + 16 && pounceTargetSpot.X <= wr.Rect.Right - 16 &&
+                            Math.Abs(pounceTargetSpot.Y - wr.Rect.Top) < 62f &&
+                            Math.Abs(pounceTargetSpot.X - catX) <= 320f * s && catY - wr.Rect.Top <= 250f * s)
+                        {
+                            landX = pounceTargetSpot.X;
+                            landY = wr.Rect.Top;
+                            winHwnd = wr.Hwnd;
+                            toWin = true;
+                            foundLedge = true;
+                            break;
+                        }
+                    }
+                    if (!foundLedge && pounceTargetSpot.Y < surfFloorY - 56f * s)
+                    {
+                        // Cursor sits high on open empty wallpaper -> aim paws through cursor spot, then fall cleanly
+                        landX = pounceTargetSpot.X;
+                        landY = pounceTargetSpot.Y;
+                        pounceAimedEmptyAir = true;
+                    }
+                }
+            }
+
+            pouncePhase = 4;
+            BeginJumpTo(landX, landY, toWin, winHwnd, CatState.PounceCursor, false, 0);
         }
 
         private bool TryStartVerticalCursorPursuit(NativeMethods.POINT cp)
@@ -4777,6 +5051,8 @@ namespace MarmaladeDesktopCat
             {
                 weights[CatAction.CursorFollow] = (1.1f + curiosity * 0.035f) * (distCursor < 650f ? 1.3f : 0.7f);
                 weights[CatAction.StalkPounce] = (playfulness * 0.028f + curiosity * 0.022f) * (distCursor < 420f ? 1.4f : 0.5f);
+                if (CanStartStableCursorPounce(cp, wa))
+                    weights[CatAction.StablePounce] = 1.9f + playfulness * 0.025f + curiosity * 0.02f;
                 if (distCursor < 115f && cp.Y < catY - 22f * settings.Scale)
                     weights[CatAction.SwatCursor] = 2.6f + playfulness * 0.02f;
             }
@@ -4901,6 +5177,10 @@ namespace MarmaladeDesktopCat
                     chaseWiggling = true;
                     isCursorFollowing = false;
                     SwitchState(CatState.ChaseMouse, 0.55f);
+                    break;
+
+                case CatAction.StablePounce:
+                    BeginStableCursorPounce(cp);
                     break;
 
                 case CatAction.SwatCursor:
@@ -5124,7 +5404,8 @@ namespace MarmaladeDesktopCat
                 DrawSleepingCat();
             else if (state == CatState.Loaf)
                 DrawLoafCat();
-            else if (state == CatState.Sit || state == CatState.Groom || state == CatState.Peek || state == CatState.PressBell)
+            else if (state == CatState.Sit || state == CatState.Groom || state == CatState.Peek || state == CatState.PressBell ||
+                     (state == CatState.PounceCursor && (pouncePhase == 0 || pouncePhase == 5)))
                 DrawSittingCat();
             else if (state == CatState.SwatCursor)
                 DrawSwatCat();
@@ -5468,11 +5749,15 @@ namespace MarmaladeDesktopCat
 
         private void DrawWalkingCat()
         {
-            bool running = (state == CatState.Run || state == CatState.PlayYarn || state == CatState.ChaseLaser || (state == CatState.Climb && climbSubPhase == 4));
+            bool running = (state == CatState.Run || state == CatState.PlayYarn || state == CatState.ChaseLaser ||
+                            (state == CatState.Climb && climbSubPhase == 4) ||
+                            (state == CatState.PounceCursor && pouncePhase == 3));
             bool jumping = (state == CatState.Jump || (state == CatState.Climb && climbSubPhase == 5));
-            bool crouch = ((state == CatState.Jump && jumpPhase == 0) || (state == CatState.Climb && climbSubPhase == 3));
+            bool crouch = ((state == CatState.Jump && jumpPhase == 0) ||
+                           (state == CatState.Climb && climbSubPhase == 3));
             bool startled = (state == CatState.Startled);
-            bool wiggling = (state == CatState.ChaseMouse && chaseWiggling);
+            bool wiggling = ((state == CatState.ChaseMouse && chaseWiggling) ||
+                             (state == CatState.PounceCursor && pouncePhase == 2));
             float phase = (state == CatState.Idle || crouch) ? 0f : walkDist * (running ? 0.2f : 0.17f);
             float bob = (state == CatState.Idle || crouch) ? (crouch ? 5f : (float)Math.Sin(animTime * 2.5f) * 1.1f)
                                                            : (float)Math.Abs(Math.Sin(phase)) * (running ? -5.0f : -2.6f);
