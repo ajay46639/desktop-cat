@@ -720,7 +720,7 @@ namespace MarmaladeDesktopCat
 
         public bool MischiefMode = true;
         public bool ElusiveMode = true;
-        public bool SoundEnabled = false;
+        public bool SoundEnabled = true;
         public bool PauseInFullscreen = true;
         public bool StartWithWindows = true;
         public bool DebugInfo = false;
@@ -832,38 +832,97 @@ namespace MarmaladeDesktopCat
         }
     }
 
+    internal enum CatVoiceKind { Meow, Trill, Purr, Sigh, Squeak }
+
     internal static class CatAudio
     {
-        private static byte[] meowWav;
-        private static byte[] squeakWav;
+        private const int SampleRate = 22050;
+        private static int isPlaying = 0;
+        private static readonly Random audioRng = new Random();
+
+        private static byte[][] meowVariants;
+        private static byte[][] trillVariants;
         private static byte[] purrWav;
+        private static byte[] sighWav;
+        private static byte[] squeakWav;
 
-        public static void PlayMeow() { PlayAsync(ref meowWav, BuildMeow); }
-        public static void PlaySqueak() { PlayAsync(ref squeakWav, BuildSqueak); }
-        public static void PlayPurr() { PlayAsync(ref purrWav, BuildPurr); }
-
-        private delegate byte[] WavBuilder();
-
-        private static void PlayAsync(ref byte[] cache, WavBuilder builder)
+        public static void PlayMeow()
         {
+            if (meowVariants == null)
+            {
+                meowVariants = new byte[][]
+                {
+                    BuildFormantMeow(0.36, 510.0, 740.0, 480.0, 111),
+                    BuildFormantMeow(0.44, 560.0, 830.0, 520.0, 222),
+                    BuildFormantMeow(0.50, 470.0, 690.0, 430.0, 333)
+                };
+            }
+            int idx;
+            lock (audioRng) { idx = audioRng.Next(meowVariants.Length); }
+            PlayAsync(meowVariants[idx]);
+        }
+
+        public static void PlayTrill()
+        {
+            if (trillVariants == null)
+            {
+                trillVariants = new byte[][]
+                {
+                    BuildTrill(0.20, 540.0, 790.0, 24.0, 444),
+                    BuildTrill(0.25, 490.0, 735.0, 22.0, 555)
+                };
+            }
+            int idx;
+            lock (audioRng) { idx = audioRng.Next(trillVariants.Length); }
+            PlayAsync(trillVariants[idx]);
+        }
+
+        public static void PlayPurr()
+        {
+            if (purrWav == null) purrWav = BuildPurr();
+            PlayAsync(purrWav);
+        }
+
+        public static void PlaySigh()
+        {
+            if (sighWav == null) sighWav = BuildSigh();
+            PlayAsync(sighWav);
+        }
+
+        public static void PlaySqueak()
+        {
+            if (squeakWav == null) squeakWav = BuildFormantMeow(0.16, 680.0, 960.0, 640.0, 777);
+            PlayAsync(squeakWav);
+        }
+
+        private static void PlayAsync(byte[] wavData)
+        {
+            if (wavData == null) return;
+            if (Interlocked.CompareExchange(ref isPlaying, 1, 0) != 0) return;
+
             try
             {
-                if (cache == null) cache = builder();
-                byte[] copy = cache;
                 ThreadPool.QueueUserWorkItem(delegate(object s)
                 {
                     try
                     {
-                        using (MemoryStream ms = new MemoryStream(copy))
+                        using (MemoryStream ms = new MemoryStream(wavData))
                         using (SoundPlayer sp = new SoundPlayer(ms))
                         {
                             sp.PlaySync();
                         }
                     }
                     catch { }
+                    finally
+                    {
+                        Interlocked.Exchange(ref isPlaying, 0);
+                    }
                 });
             }
-            catch { }
+            catch
+            {
+                Interlocked.Exchange(ref isPlaying, 0);
+            }
         }
 
         private static byte[] WrapWav(short[] samples, int sampleRate)
@@ -890,57 +949,153 @@ namespace MarmaladeDesktopCat
             }
         }
 
-        private static byte[] BuildMeow()
+        private static double Gaussian(double x, double center, double bw)
         {
-            int sr = 16000;
-            int n = (int)(sr * 0.34);
-            short[] buf = new short[n];
-            double phase = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double t = (double)i / n;
-                double freq = (t < 0.35) ? (520 + 460 * (t / 0.35)) : (980 - 380 * ((t - 0.35) / 0.65));
-                phase += 2.0 * Math.PI * freq / sr;
-                double env = Math.Sin(Math.PI * t);
-                env = Math.Pow(env, 0.75);
-                double sig = 0.65 * Math.Sin(phase) + 0.25 * Math.Sin(phase * 2.0) + 0.1 * Math.Sin(phase * 3.0);
-                buf[i] = (short)(sig * env * 6500);
-            }
-            return WrapWav(buf, sr);
+            double d = (x - center) / bw;
+            return Math.Exp(-0.5 * d * d);
         }
 
-        private static byte[] BuildSqueak()
+        private static double NextNoise(ref uint seed)
         {
-            int sr = 16000;
-            int n = (int)(sr * 0.14);
+            seed = seed * 1664525u + 1013904223u;
+            return ((seed >> 16) & 0xFFFF) / 32768.0 - 1.0;
+        }
+
+        private static byte[] BuildFormantMeow(double durationSec, double fStart, double fPeak, double fEnd, uint seed)
+        {
+            int n = (int)(SampleRate * durationSec);
             short[] buf = new short[n];
-            double phase = 0;
+            double phase = 0.0;
+            double lpNoise = 0.0;
+            double vibPhase = 0.0;
+
             for (int i = 0; i < n; i++)
             {
-                double t = (double)i / n;
-                double freq = 760 + 520 * Math.Sin(Math.PI * t);
-                phase += 2.0 * Math.PI * freq / sr;
-                double env = Math.Sin(Math.PI * t);
-                buf[i] = (short)(Math.Sin(phase) * env * 5500);
+                double u = (double)i / n;
+                double f0;
+                if (u < 0.32)
+                {
+                    double k = Math.Sin((u / 0.32) * (Math.PI * 0.5));
+                    f0 = fStart + (fPeak - fStart) * k;
+                }
+                else
+                {
+                    double k = (u - 0.32) / 0.68;
+                    f0 = fPeak - (fPeak - fEnd) * (k * k);
+                }
+                vibPhase += 2.0 * Math.PI * 6.0 / SampleRate;
+                f0 *= 1.0 + 0.012 * Math.Sin(vibPhase) * Math.Sin(Math.PI * u);
+
+                // Moving vowel formants: nasal "m" -> open "e/a" -> rounded "o/w"
+                double f1 = (u < 0.20) ? (320.0 + 580.0 * (u / 0.20)) : (900.0 - 380.0 * ((u - 0.20) / 0.80));
+                double f2 = (u < 0.25) ? (1250.0 + 950.0 * (u / 0.25)) : (2200.0 - 1100.0 * ((u - 0.25) / 0.75));
+                double mouthOpen = (u < 0.16) ? (0.35 + 0.65 * (u / 0.16)) : (1.0 - 0.45 * ((u - 0.16) / 0.84));
+
+                phase += 2.0 * Math.PI * f0 / SampleRate;
+                double sig = 0.0;
+                double norm = 0.0;
+                for (int h = 1; h <= 6; h++)
+                {
+                    double hf = f0 * h;
+                    if (hf > SampleRate * 0.45) break;
+                    double rolloff = 1.0 / Math.Pow(h, 0.85);
+                    double formant = 0.28 + 0.95 * Gaussian(hf, f1, 240.0) + 0.65 * Gaussian(hf, f2, 380.0);
+                    double w = rolloff * formant;
+                    sig += w * Math.Sin(phase * h);
+                    norm += w;
+                }
+                if (norm > 0.0) sig /= norm;
+
+                double rawNoise = NextNoise(ref seed);
+                lpNoise = lpNoise * 0.82 + rawNoise * 0.18;
+                double breathEnv = (u < 0.22 ? (1.0 - u / 0.22) * 0.14 : 0.0) + (u > 0.65 ? ((u - 0.65) / 0.35) * 0.10 : 0.0);
+                sig = sig * mouthOpen + lpNoise * breathEnv;
+
+                double fadeIn = Math.Min(1.0, u / 0.08);
+                double fadeOut = Math.Min(1.0, (1.0 - u) / 0.18);
+                double env = Math.Sin(fadeIn * Math.PI * 0.5) * Math.Sin(fadeOut * Math.PI * 0.5);
+                buf[i] = (short)Math.Max(-32000, Math.Min(32000, sig * env * 8200.0));
             }
-            return WrapWav(buf, sr);
+            return WrapWav(buf, SampleRate);
+        }
+
+        private static byte[] BuildTrill(double durationSec, double fStart, double fEnd, double rollHz, uint seed)
+        {
+            int n = (int)(SampleRate * durationSec);
+            short[] buf = new short[n];
+            double phase = 0.0;
+            double lpNoise = 0.0;
+
+            for (int i = 0; i < n; i++)
+            {
+                double t = (double)i / SampleRate;
+                double u = (double)i / n;
+                double roll = Math.Sin(2.0 * Math.PI * rollHz * t);
+                double f0 = fStart + (fEnd - fStart) * Math.Pow(u, 0.75) + 32.0 * roll;
+                phase += 2.0 * Math.PI * f0 / SampleRate;
+
+                double sig = 0.0;
+                double norm = 0.0;
+                double f1 = 560.0 + 360.0 * u;
+                for (int h = 1; h <= 5; h++)
+                {
+                    double hf = f0 * h;
+                    double w = (1.0 / h) * (0.35 + 0.85 * Gaussian(hf, f1, 260.0));
+                    sig += w * Math.Sin(phase * h);
+                    norm += w;
+                }
+                if (norm > 0.0) sig /= norm;
+
+                double rawNoise = NextNoise(ref seed);
+                lpNoise = lpNoise * 0.78 + rawNoise * 0.22;
+                double ampMod = 0.74 + 0.26 * roll;
+                double env = Math.Sin(Math.PI * u);
+                env = Math.Pow(env, 0.65) * ampMod;
+                buf[i] = (short)Math.Max(-32000, Math.Min(32000, (sig + lpNoise * 0.08) * env * 7600.0));
+            }
+            return WrapWav(buf, SampleRate);
         }
 
         private static byte[] BuildPurr()
         {
-            int sr = 16000;
-            int n = (int)(sr * 0.48);
+            double durationSec = 0.62;
+            int n = (int)(SampleRate * durationSec);
             short[] buf = new short[n];
             for (int i = 0; i < n; i++)
             {
-                double t = (double)i / sr;
+                double t = (double)i / SampleRate;
                 double u = (double)i / n;
-                double env = Math.Sin(Math.PI * u);
-                double mod = 0.5 + 0.5 * Math.Sin(2.0 * Math.PI * 24.0 * t);
-                double wave = 0.7 * Math.Sin(2.0 * Math.PI * 68.0 * t) + 0.3 * Math.Sin(2.0 * Math.PI * 136.0 * t);
-                buf[i] = (short)(wave * mod * env * 4800);
+                double env = Math.Pow(Math.Sin(Math.PI * u), 0.7);
+                double mod = 0.45 + 0.55 * Math.Sin(2.0 * Math.PI * 25.0 * t);
+                double wave = 0.58 * Math.Sin(2.0 * Math.PI * 64.0 * t) +
+                              0.28 * Math.Sin(2.0 * Math.PI * 128.0 * t) +
+                              0.14 * Math.Sin(2.0 * Math.PI * 192.0 * t);
+                buf[i] = (short)(wave * mod * env * 5800.0);
             }
-            return WrapWav(buf, sr);
+            return WrapWav(buf, SampleRate);
+        }
+
+        private static byte[] BuildSigh()
+        {
+            double durationSec = 0.30;
+            int n = (int)(SampleRate * durationSec);
+            short[] buf = new short[n];
+            double phase = 0.0;
+            double lpNoise = 0.0;
+            uint seed = 919u;
+            for (int i = 0; i < n; i++)
+            {
+                double u = (double)i / n;
+                double f0 = 420.0 - 140.0 * u;
+                phase += 2.0 * Math.PI * f0 / SampleRate;
+                double voiced = 0.72 * Math.Sin(phase) + 0.28 * Math.Sin(phase * 2.0);
+                double rawNoise = NextNoise(ref seed);
+                lpNoise = lpNoise * 0.85 + rawNoise * 0.15;
+                double env = Math.Sin(Math.PI * u) * (1.0 - 0.35 * u);
+                double sig = voiced * 0.55 + lpNoise * 0.32;
+                buf[i] = (short)(sig * env * 5200.0);
+            }
+            return WrapWav(buf, SampleRate);
         }
     }
 
@@ -1764,6 +1919,14 @@ namespace MarmaladeDesktopCat
         private float squashX = 1f, squashY = 1f;
         private float petHoverAccum = 0f;
 
+        // Infrequent natural voice cooldowns
+        private float voiceGlobalCooldown = 55f;
+        private float voiceTrillCooldown = 18f;
+        private float voicePurrCooldown = 12f;
+        private float voicePeekCooldown = 30f;
+        private float voiceWakeCooldown = 60f;
+        private float currentSleepDuration = 0f;
+
         // Mouse interaction
         private Point prevCursor;
         private bool hasPrevCursor = false;
@@ -1942,9 +2105,9 @@ namespace MarmaladeDesktopCat
             miElusive.Click += delegate { settings.ElusiveMode = !settings.ElusiveMode; miElusive.Checked = settings.ElusiveMode; settings.Save(); };
             trayMenu.Items.Add(miElusive);
 
-            miSound = new ToolStripMenuItem("Meow & Purr Sounds");
+            miSound = new ToolStripMenuItem("Meow Voice (Natural)");
             miSound.Checked = settings.SoundEnabled;
-            miSound.Click += delegate { settings.SoundEnabled = !settings.SoundEnabled; miSound.Checked = settings.SoundEnabled; settings.Save(); if (settings.SoundEnabled) CatAudio.PlayMeow(); };
+            miSound.Click += delegate { settings.SoundEnabled = !settings.SoundEnabled; miSound.Checked = settings.SoundEnabled; settings.Save(); if (settings.SoundEnabled) TrySpeak(CatVoiceKind.Meow, true); };
             trayMenu.Items.Add(miSound);
 
             miFullscreen = new ToolStripMenuItem("Pause in Fullscreen Apps");
@@ -2053,7 +2216,7 @@ namespace MarmaladeDesktopCat
             vx = 0f; vy = 0f;
             SwitchState(CatState.Fall, 3f);
             fx.AddParticle(ParticleKind.Heart, cp.X, cp.Y - 30, 0, -35, 1.0f, 11, Color.FromArgb(255, 112, 142));
-            if (settings.SoundEnabled) CatAudio.PlayMeow();
+            TrySpeak(CatVoiceKind.Meow, true);
         }
 
         private void DropFishTreat()
@@ -2080,7 +2243,7 @@ namespace MarmaladeDesktopCat
             {
                 SwitchState(CatState.EatTreat, 12f);
             }
-            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+            TrySpeak(CatVoiceKind.Trill, true);
         }
 
         private void TossYarnBall()
@@ -2133,7 +2296,7 @@ namespace MarmaladeDesktopCat
             {
                 SwitchState(CatState.ChaseLaser, 12f);
             }
-            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+            TrySpeak(CatVoiceKind.Trill, true);
         }
 
         private void PickNextLaserSpot()
@@ -2163,7 +2326,7 @@ namespace MarmaladeDesktopCat
             facing = rng.Next(2) == 0 ? 1 : -1;
             SwitchState(CatState.Run, 4.5f);
             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 62 * settings.Scale, 0, -20, 0.8f, 14, Color.FromArgb(255, 200, 30));
-            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+            TrySpeak(CatVoiceKind.Trill, true);
         }
 
         private void ExitCleanly()
@@ -2228,7 +2391,7 @@ namespace MarmaladeDesktopCat
                 ridingHwnd = IntPtr.Zero;
                 isPerchedOnIcon = false;
                 SwitchState(CatState.Dragged, 999f);
-                if (settings.SoundEnabled) CatAudio.PlaySqueak();
+                TrySpeak(CatVoiceKind.Squeak, true);
             }
         }
 
@@ -2254,7 +2417,7 @@ namespace MarmaladeDesktopCat
                 slowBlinkTimer = 0.8f;
                 mood = Math.Min(100, mood + 10);
                 fx.AddParticle(ParticleKind.Heart, catX + rng.Next(-12, 13), catY - 58 * settings.Scale, rng.Next(-14, 15), -38, 1.2f, 11, Color.FromArgb(255, 98, 132));
-                if (settings.SoundEnabled) CatAudio.PlayPurr();
+                TrySpeak(CatVoiceKind.Purr, true);
                 if (state == CatState.Dragged)
                 {
                     vx = 0f; vy = 0f;
@@ -2400,6 +2563,11 @@ namespace MarmaladeDesktopCat
             pawCooldown -= dt;
             puffHopCooldown -= dt;
             cursorNoticeCooldown -= dt;
+            if (voiceGlobalCooldown > 0f) voiceGlobalCooldown -= dt;
+            if (voiceTrillCooldown > 0f) voiceTrillCooldown -= dt;
+            if (voicePurrCooldown > 0f) voicePurrCooldown -= dt;
+            if (voicePeekCooldown > 0f) voicePeekCooldown -= dt;
+            if (voiceWakeCooldown > 0f) voiceWakeCooldown -= dt;
             if (happyBlinkTimer > 0f) happyBlinkTimer -= dt;
             if (slowBlinkTimer > 0f) slowBlinkTimer -= dt;
             if (sleepPeekTimer > 0f) sleepPeekTimer -= dt;
@@ -2837,6 +3005,7 @@ namespace MarmaladeDesktopCat
                     break;
 
                 case CatState.Sleep:
+                    currentSleepDuration += dt;
                     sleepBubbleTimer -= dt;
                     if (sleepBubbleTimer <= 0f)
                     {
@@ -2851,6 +3020,9 @@ namespace MarmaladeDesktopCat
                     }
                     if (stateTimer <= 0f || (sleepiness <= 6f && energy >= 96f))
                     {
+                        if (currentSleepDuration > 60f && rng.NextDouble() < 0.45)
+                            TrySpeak(CatVoiceKind.Sigh, false);
+                        currentSleepDuration = 0f;
                         SwitchState(rng.NextDouble() < 0.35 ? CatState.BellyRoll : CatState.Stretch, 2.8f);
                     }
                     break;
@@ -3296,6 +3468,8 @@ namespace MarmaladeDesktopCat
                             {
                                 peekPhase = 1;
                                 stateTimer = (float)(1.8 + rng.NextDouble() * 2.2);
+                                if (portalHwnd != IntPtr.Zero && rng.NextDouble() < 0.32)
+                                    TrySpeak(CatVoiceKind.Meow, false);
                             }
                         }
                         else
@@ -3440,7 +3614,7 @@ namespace MarmaladeDesktopCat
                             pawCooldown = 0.75f;
                             squashX = 1.15f; squashY = 0.86f;
                             fx.AddParticle(ParticleKind.Exclaim, cp.X, cp.Y - 12, rng.Next(-18, 19), -32, 0.55f, 10, Color.FromArgb(255, 200, 50));
-                            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+                            TrySpeak(CatVoiceKind.Trill, false);
                         }
                         if (stateTimer <= 0f) SwitchState(CatState.Sit, 4.0f);
                     }
@@ -3461,7 +3635,7 @@ namespace MarmaladeDesktopCat
                             }
                             fx.AddParticle(ParticleKind.Question, targetIcon.ScreenPos.X + 32, targetIcon.ScreenPos.Y, pushDir * 14, -30, 0.85f, 11, Color.FromArgb(255, 205, 80));
                             squashX = 1.2f; squashY = 0.82f;
-                            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+                            TrySpeak(CatVoiceKind.Trill, false);
                         }
                         if (stateTimer <= 0f)
                         {
@@ -3549,7 +3723,7 @@ namespace MarmaladeDesktopCat
                                     fx.Mug.VAngle = 210f;
                                     fx.Mug.FloorY = floorY;
                                     fx.AddParticle(ParticleKind.Exclaim, catX + 12, catY - 60 * settings.Scale, 8, -28, 0.9f, 12, Color.FromArgb(255, 200, 50));
-                                    if (settings.SoundEnabled) CatAudio.PlayPurr();
+                                    TrySpeak(CatVoiceKind.Purr, false);
                                 }
                             }
                             if (fx.Mug.Falling || stateTimer <= 0f)
@@ -3580,7 +3754,7 @@ namespace MarmaladeDesktopCat
                             fx.Yarn.Vx = facing * rng.Next(200, 320);
                             fx.Yarn.Vy = -rng.Next(180, 260);
                             squashX = 1.2f; squashY = 0.82f;
-                            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+                            TrySpeak(CatVoiceKind.Trill, true);
                         }
                         if (stateTimer <= 0f)
                         {
@@ -3635,7 +3809,7 @@ namespace MarmaladeDesktopCat
                             happyBlinkTimer = 2.0f;
                             fx.AddParticle(ParticleKind.Heart, catX, catY - 56 * settings.Scale, 0, -34, 1.3f, 12, Color.FromArgb(255, 96, 134));
                             fx.AddParticle(ParticleKind.Heart, catX + 14, catY - 46 * settings.Scale, 14, -26, 1.1f, 9, Color.FromArgb(255, 130, 160));
-                            if (settings.SoundEnabled) CatAudio.PlayPurr();
+                            TrySpeak(CatVoiceKind.Purr, true);
                             SwitchState(CatState.Groom, 5.2f);
                         }
                         if (stateTimer <= 0f) { vx = 0f; fx.Fish.Active = false; ChooseNextBehavior(); }
@@ -3994,6 +4168,47 @@ namespace MarmaladeDesktopCat
             BeginEnterWindowEdge(currentRoomHwnd, ridingRect, side, true);
         }
 
+        private void TrySpeak(CatVoiceKind kind, bool userPrompted)
+        {
+            if (!settings.SoundEnabled || isPausedFullscreen || state == CatState.Hidden) return;
+            if (!userPrompted && state == CatState.Sleep) return;
+            if (!userPrompted && voiceGlobalCooldown > 0f) return;
+
+            if (kind == CatVoiceKind.Trill)
+            {
+                if (!userPrompted && voiceTrillCooldown > 0f) return;
+                voiceTrillCooldown = (float)rng.Next(28, 65);
+                CatAudio.PlayTrill();
+            }
+            else if (kind == CatVoiceKind.Purr)
+            {
+                if (!userPrompted && voicePurrCooldown > 0f) return;
+                voicePurrCooldown = (float)rng.Next(20, 48);
+                CatAudio.PlayPurr();
+            }
+            else if (kind == CatVoiceKind.Sigh)
+            {
+                if (!userPrompted && voiceWakeCooldown > 0f) return;
+                voiceWakeCooldown = (float)rng.Next(90, 210);
+                CatAudio.PlaySigh();
+            }
+            else if (kind == CatVoiceKind.Squeak)
+            {
+                CatAudio.PlaySqueak();
+            }
+            else
+            {
+                if (!userPrompted && voicePeekCooldown > 0f) return;
+                voicePeekCooldown = (float)rng.Next(60, 140);
+                CatAudio.PlayMeow();
+            }
+
+            if (!userPrompted)
+            {
+                voiceGlobalCooldown = (float)rng.Next(120, 300);
+            }
+        }
+
         private void SwitchState(CatState next, float duration)
         {
             state = next;
@@ -4010,7 +4225,7 @@ namespace MarmaladeDesktopCat
             runAfterStartleTimer = 0.28f;
             squashX = 0.85f; squashY = 1.24f;
             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 62 * settings.Scale, 0, -25, 0.85f, 15, Color.FromArgb(255, 198, 42));
-            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+            TrySpeak(CatVoiceKind.Squeak, false);
             SwitchState(CatState.Startled, 0.4f);
         }
 
@@ -4019,7 +4234,7 @@ namespace MarmaladeDesktopCat
             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 60 * settings.Scale, 0, -30, 0.9f, 14, Color.FromArgb(255, 198, 42));
             vy = -150f;
             vx = rng.Next(-110, 111);
-            if (settings.SoundEnabled) CatAudio.PlaySqueak();
+            TrySpeak(CatVoiceKind.Squeak, false);
             SwitchState(CatState.Fall, 4f);
         }
 
