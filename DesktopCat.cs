@@ -1732,6 +1732,7 @@ namespace MarmaladeDesktopCat
         Stretch,
         BellyRoll,
         Climb,
+        HangEdge,
         Scratch,
         Jump,
         Fall,
@@ -1777,6 +1778,7 @@ namespace MarmaladeDesktopCat
         PushMug,
         VisitWindow,
         ClimbWindow,
+        LedgeDangle,
         Zoomies
     }
 
@@ -1863,6 +1865,10 @@ namespace MarmaladeDesktopCat
         private float climbCycle = 0f;
         private float climbMantleT = 0f;
         private float climbParticleAccum = 0f;
+        private int hangSubPhase = 0; // 0: hanging, 1: MantleUp, 2: JumpFromHang wind-up
+        private float hangSubTimer = 0f;
+        private float hangSwingAngle = 0f;
+        private float hangSwingVel = 0f;
 
         // Room-edge clip illusion (entering / peeking from all 4 edges)
         private bool clipActive = false;
@@ -2001,6 +2007,7 @@ namespace MarmaladeDesktopCat
             actionCooldowns[CatAction.Zoomies] = (float)rng.Next(90, 220);
             actionCooldowns[CatAction.VisitWindow] = (float)rng.Next(40, 110);
             actionCooldowns[CatAction.ClimbWindow] = (float)rng.Next(35, 90);
+            actionCooldowns[CatAction.LedgeDangle] = 45f;
             actionCooldowns[CatAction.Groom] = 30f;
             actionCooldowns[CatAction.Stretch] = 35f;
             actionCooldowns[CatAction.BellyRoll] = 50f;
@@ -2780,7 +2787,8 @@ namespace MarmaladeDesktopCat
             float desiredTrackW = 0f;
             if (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf ||
                 state == CatState.Groom || state == CatState.Peek || state == CatState.SwatCursor ||
-                state == CatState.ChaseMouse || state == CatState.PressBell || state == CatState.Walk)
+                state == CatState.ChaseMouse || state == CatState.PressBell || state == CatState.Walk ||
+                (state == CatState.HangEdge && hangSubPhase == 0))
             {
                 desiredTrackW = 1.0f;
             }
@@ -3450,6 +3458,77 @@ namespace MarmaladeDesktopCat
                                 {
                                     BeginJumpTo(Clamp(catX - climbSide * 24f * settings.Scale, wa.Left + 36, wa.Right - 36), floorY, false, IntPtr.Zero, CatState.Sit, false, 0);
                                 }
+                            }
+                        }
+                    }
+                    break;
+
+                case CatState.HangEdge:
+                    {
+                        WindowRoom wr = FindRoomByHwnd(currentRoomHwnd);
+                        if (wr == null || !wr.IsSmallRoom || !wr.HasHeadroom)
+                        {
+                            currentRoomHwnd = IntPtr.Zero;
+                            ridingHwnd = IntPtr.Zero;
+                            vx = 0f; vy = 20f;
+                            SwitchState(CatState.Fall, 4f);
+                            break;
+                        }
+
+                        catX = Clamp(catX, wr.Rect.Left + 26f * settings.Scale, wr.Rect.Right - 26f * settings.Scale);
+                        catY = wr.Rect.Top;
+
+                        if (hangSubPhase == 0)
+                        {
+                            // Damped pendulum sway from momentum & paw shifts
+                            hangSwingVel += (-18f * hangSwingAngle - 2.6f * hangSwingVel) * dt;
+                            hangSwingAngle = Clamp(hangSwingAngle + hangSwingVel * dt, -26f, 26f);
+
+                            if (stateTimer <= 0f)
+                            {
+                                double exitRoll = rng.NextDouble();
+                                if (exitRoll < 0.42)
+                                {
+                                    hangSubPhase = 1; // MantleUp
+                                    hangSubTimer = 0f;
+                                }
+                                else if (exitRoll < 0.80)
+                                {
+                                    hangSubPhase = 2; // JumpFromHang wind-up
+                                    hangSubTimer = 0.20f;
+                                    squashX = 1.12f; squashY = 0.88f;
+                                }
+                                else
+                                {
+                                    // Simple drop release
+                                    currentRoomHwnd = IntPtr.Zero;
+                                    ridingHwnd = IntPtr.Zero;
+                                    vx = facing * 35f;
+                                    vy = 25f;
+                                    SwitchState(CatState.Fall, 4f);
+                                }
+                            }
+                        }
+                        else if (hangSubPhase == 1)
+                        {
+                            // MantleUp (~0.35s) onto rect.Top
+                            hangSubTimer += dt / 0.35f;
+                            hangSwingAngle *= Math.Max(0f, 1f - dt * 8f);
+                            if (hangSubTimer >= 1f)
+                            {
+                                catY = wr.Rect.Top;
+                                squashX = 1.16f; squashY = 0.86f;
+                                SwitchState(CatState.Sit, (float)rng.Next(5, 12));
+                            }
+                        }
+                        else
+                        {
+                            // JumpFromHang (~0.20s push-off wind-up -> ballistic arc!)
+                            hangSubTimer -= dt;
+                            hangSwingAngle *= Math.Max(0f, 1f - dt * 8f);
+                            if (hangSubTimer <= 0f)
+                            {
+                                LaunchJumpFromHang(wr, wa);
                             }
                         }
                     }
@@ -4190,6 +4269,78 @@ namespace MarmaladeDesktopCat
             return true;
         }
 
+        private void BeginHangOnWindowTop(WindowRoom wr, float x, float initialSwingVel)
+        {
+            if (wr == null || !wr.IsSmallRoom || !wr.HasHeadroom) return;
+            float s = settings.Scale;
+            clipActive = false;
+            approachGoal = ApproachGoal.None;
+            isPerchedOnIcon = false;
+            currentRoomHwnd = wr.Hwnd;
+            ridingHwnd = wr.Hwnd;
+            ridingRect = wr.Rect;
+            roomVisitTimer = (float)rng.Next(18, 40);
+            catX = Clamp(x, wr.Rect.Left + 26f * s, wr.Rect.Right - 26f * s);
+            catY = wr.Rect.Top;
+            hangSubPhase = 0;
+            hangSubTimer = 0f;
+            hangSwingAngle = 0f;
+            hangSwingVel = Clamp(initialSwingVel, -90f, 90f);
+            SwitchState(CatState.HangEdge, (float)(1.3 + rng.NextDouble() * 2.2));
+        }
+
+        private void LaunchJumpFromHang(WindowRoom fromWr, Rectangle wa)
+        {
+            float s = settings.Scale;
+            // Pick a landing target: nearby small window, visible icon, or taskbar outward
+            WindowRoom altWin = null;
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                WindowRoom w = rooms[i];
+                if (w.Hwnd != fromWr.Hwnd && w.IsClimbable &&
+                    Math.Abs((w.Rect.Left + w.Rect.Right) * 0.5f - catX) <= 280f * s &&
+                    catY - w.Rect.Top <= 180f * s)
+                {
+                    altWin = w;
+                    break;
+                }
+            }
+
+            if (altWin != null && rng.NextDouble() < 0.45)
+            {
+                float tx = Clamp(catX, altWin.Rect.Left + 28f * s, altWin.Rect.Right - 28f * s);
+                BeginJumpTo(tx, altWin.Rect.Top, true, altWin.Hwnd, CatState.Sit, false, 0);
+                return;
+            }
+
+            if (cachedIcons.Count > 0 && rng.NextDouble() < 0.45)
+            {
+                for (int i = 0; i < cachedIcons.Count; i++)
+                {
+                    DesktopIconInfo ic = cachedIcons[i];
+                    if (!IsIconVisibleOnDesktop(ic)) continue;
+                    float ix = ic.ScreenPos.X + 28f;
+                    float iy = ic.ScreenPos.Y + 6f;
+                    if (Math.Abs(ix - catX) <= 260f * s && catY - iy <= 150f * s)
+                    {
+                        targetIcon = ic;
+                        isPerchedOnIcon = true;
+                        currentRoomHwnd = IntPtr.Zero;
+                        ridingHwnd = IntPtr.Zero;
+                        BeginJumpTo(ix, iy, false, IntPtr.Zero, CatState.Sit, false, 0);
+                        return;
+                    }
+                }
+            }
+
+            // Outward kick off window onto taskbar
+            float kickDir = (Math.Abs(catX - fromWr.Rect.Left) < Math.Abs(catX - fromWr.Rect.Right)) ? -1f : 1f;
+            float landX = Clamp(catX + kickDir * rng.Next(75, 165), wa.Left + 36, wa.Right - 36);
+            currentRoomHwnd = IntPtr.Zero;
+            ridingHwnd = IntPtr.Zero;
+            BeginJumpTo(landX, wa.Bottom, false, IntPtr.Zero, CatState.Sit, false, 0);
+        }
+
         private void BeginExitRoomToHome()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -4515,6 +4666,12 @@ namespace MarmaladeDesktopCat
             for (int i = 0; i < rooms.Count; i++) { if (rooms[i].IsClimbable && rooms[i].Hwnd != currentRoomHwnd) { hasClimbable = true; break; } }
             if (!inWindow && hasClimbable && GetCooldown(CatAction.ClimbWindow) <= 0f && sleepiness < 70f)
                 weights[CatAction.ClimbWindow] = 0.9f + curiosity * 0.016f;
+            if (inWindow && GetCooldown(CatAction.LedgeDangle) <= 0f && sleepiness < 72f)
+            {
+                WindowRoom curWr = FindRoomByHwnd(currentRoomHwnd);
+                if (curWr != null && curWr.IsSmallRoom && curWr.HasHeadroom && Math.Abs(catY - curWr.Rect.Top) < 12f)
+                    weights[CatAction.LedgeDangle] = 0.95f + playfulness * 0.015f;
+            }
             if (!inWindow && rooms.Count > 0 && GetCooldown(CatAction.VisitWindow) <= 0f && sleepiness < 70f)
                 weights[CatAction.VisitWindow] = 0.65f + curiosity * 0.012f;
 
@@ -4713,6 +4870,19 @@ namespace MarmaladeDesktopCat
                     SwitchState(CatState.Sit, 8f);
                     break;
 
+                case CatAction.LedgeDangle:
+                    SetCooldown(CatAction.LedgeDangle, 95f, 220f);
+                    {
+                        WindowRoom curWr = FindRoomByHwnd(currentRoomHwnd);
+                        if (curWr != null && curWr.IsSmallRoom && curWr.HasHeadroom)
+                        {
+                            BeginHangOnWindowTop(curWr, catX, (rng.Next(2) == 0 ? 1f : -1f) * 28f);
+                            break;
+                        }
+                    }
+                    SwitchState(CatState.Sit, 8f);
+                    break;
+
                 case CatAction.VisitWindow:
                     SetCooldown(CatAction.VisitWindow, 120f, 300f);
                     isPerchedOnIcon = false;
@@ -4738,6 +4908,10 @@ namespace MarmaladeDesktopCat
             if (state == CatState.Climb)
             {
                 winTop = (int)Math.Round(catY - canvasSize + 38f * s);
+            }
+            else if (state == CatState.HangEdge)
+            {
+                winTop = (int)Math.Round(catY - canvasSize / 2f + 16f * s);
             }
 
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -4805,9 +4979,10 @@ namespace MarmaladeDesktopCat
                 g.TranslateTransform(0, 20f);
             }
 
-            // Soft ground shadow (skip while mid-air / climbing / peeking behind edge)
+            // Soft ground shadow (skip while mid-air / climbing / hanging / peeking behind edge)
             if (state != CatState.Fall && state != CatState.Dragged && state != CatState.Climb &&
-                state != CatState.Peek && state != CatState.EnterEdge && !(state == CatState.Jump && jumpPhase == 1))
+                state != CatState.HangEdge && state != CatState.Peek && state != CatState.EnterEdge &&
+                !(state == CatState.Jump && jumpPhase == 1))
             {
                 using (SolidBrush sh = new SolidBrush(Color.FromArgb(62, 20, 10, 4)))
                     g.FillEllipse(sh, -25, -5, 50, 9);
@@ -4815,6 +4990,8 @@ namespace MarmaladeDesktopCat
 
             if (state == CatState.Climb)
                 DrawClimbingCat();
+            else if (state == CatState.HangEdge)
+                DrawHangingCat();
             else if (state == CatState.Sleep)
                 DrawSleepingCat();
             else if (state == CatState.Loaf)
@@ -5088,6 +5265,77 @@ namespace MarmaladeDesktopCat
             g.RotateTransform(climbSubPhase == 2 ? 22f : -26f);
             DrawCatHead(0f, 0f, climbSubPhase == 2, true, false, false, false);
             g.Restore(st);
+        }
+
+        private void DrawHangingCat()
+        {
+            // Dedicated top-edge hanging pose: (0,0) is right at rect.Top lip
+            float chinPull = (hangSubPhase == 1) ? (hangSubTimer * 16f) : (float)Math.Max(0.0, Math.Sin(animTime * 2.1f) - 0.82) * 14f;
+            float crouchKick = (hangSubPhase == 2) ? 9f : 0f;
+            float breathe = (float)Math.Sin(animTime * 2.2f) * 0.9f;
+            float tailSway = (float)Math.Sin(animTime * 2.8f) * 7f;
+            float pawAdjust = (hangSubPhase == 0 && (int)(animTime * 1.4f) % 6 == 0) ? (float)Math.Sin(animTime * 10f) * 1.8f : 0f;
+
+            // Dangling body, hind legs, and tail swing as a damped pendulum below grip
+            GraphicsState swingSt = g.Save();
+            g.TranslateTransform(0f, 4f - chinPull);
+            g.RotateTransform(hangSwingAngle);
+
+            // Swaying counterbalance tail below torso
+            DrawTabbyTail(-2f, 38f - crouchKick * 0.5f, -12f + tailSway, 66f - crouchKick, -8f, 48f, -14f + tailSway * 0.6f, 58f, false);
+
+            // Dangling hind legs (bend up during JumpFromHang wind-up)
+            DrawLeg(-7f, 34f - crouchKick * 0.4f, -2f, 52f - crouchKick * 1.6f, true);
+            DrawLeg(5f, 34f - crouchKick * 0.4f, 3f, 53f - crouchKick * 1.6f, false);
+
+            // Vertical hanging torso against window face
+            using (SolidBrush fur = new SolidBrush(cFur))
+            using (SolidBrush cream = new SolidBrush(cCream))
+            using (Pen stripe = new Pen(cStripe, 2.4f))
+            using (Pen ol = new Pen(cOutline, 2.0f))
+            {
+                stripe.StartCap = LineCap.Round; stripe.EndCap = LineCap.Round;
+                float torsoH = 38f - crouchKick * 0.6f;
+                g.FillEllipse(fur, -12f, 2f, 24f + breathe * 0.6f, torsoH);
+                g.FillEllipse(cream, -5f, 8f, 12f, torsoH - 12f);
+                g.DrawLine(stripe, -10f, 14f, -5f, 16f);
+                g.DrawLine(stripe, -10f, 23f, -5f, 24f);
+                g.DrawLine(stripe, 6f, 15f, 10f, 17f);
+                g.DrawEllipse(ol, -12f, 2f, 24f + breathe * 0.6f, torsoH);
+            }
+            g.Restore(swingSt);
+
+            // Gripping front paws ("hands") curled over rect.Top lip
+            using (Pen armOl = new Pen(cOutline, 8.2f))
+            using (Pen armFur = new Pen(cFur, 5.2f))
+            using (SolidBrush paw = new SolidBrush(cCream))
+            using (Pen pawOl = new Pen(cOutline, 1.7f))
+            using (Pen claw = new Pen(cOutline, 1.2f))
+            {
+                armOl.StartCap = LineCap.Round; armOl.EndCap = LineCap.Round;
+                armFur.StartCap = LineCap.Round; armFur.EndCap = LineCap.Round;
+
+                float ly = -1f + pawAdjust;
+                float ry = -1f - pawAdjust * 0.5f;
+                g.DrawLine(armOl, -9f, 8f - chinPull, -12f, ly);
+                g.DrawLine(armFur, -9f, 8f - chinPull, -12f, ly);
+                g.DrawLine(armOl, 9f, 8f - chinPull, 12f, ry);
+                g.DrawLine(armFur, 9f, 8f - chinPull, 12f, ry);
+
+                g.FillEllipse(paw, -16.5f, ly - 3.5f, 9f, 6.5f);
+                g.DrawEllipse(pawOl, -16.5f, ly - 3.5f, 9f, 6.5f);
+                g.FillEllipse(paw, 7.5f, ry - 3.5f, 9f, 6.5f);
+                g.DrawEllipse(pawOl, 7.5f, ry - 3.5f, 9f, 6.5f);
+
+                // Tiny gripping claw ticks on lip
+                g.DrawLine(claw, -14f, ly + 1.5f, -14f, ly + 4f);
+                g.DrawLine(claw, -11f, ly + 1.5f, -11f, ly + 4f);
+                g.DrawLine(claw, 10f, ry + 1.5f, 10f, ry + 4f);
+                g.DrawLine(claw, 13f, ry + 1.5f, 13f, ry + 4f);
+            }
+
+            // Head peeking right above the window lip (uses Commit 2 neck-pivoted head tracking!)
+            DrawCatHead(2f, -11f - chinPull, false, hangSubPhase != 0, happyBlinkTimer > 0, isBlinking, false);
         }
 
         private void DrawWalkingCat()
