@@ -268,6 +268,34 @@ namespace MarmaladeDesktopCat
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FILETIME
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+            public ulong ToUInt64() { return ((ulong)dwHighDateTime << 32) | dwLowDateTime; }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
 
@@ -724,6 +752,7 @@ namespace MarmaladeDesktopCat
         public bool PauseInFullscreen = true;
         public bool StartWithWindows = true;
         public bool DebugInfo = false;
+        public bool ShowStatsOnHover = true;
         public int MoodPreset = 0; // 0 = Natural, 1 = Sleepy, 2 = Playful
         public float Scale = 1.0f;
 
@@ -757,6 +786,7 @@ namespace MarmaladeDesktopCat
                         else if (key == "pausefullscreen") PauseInFullscreen = ParseBool(val, PauseInFullscreen);
                         else if (key == "startup") StartWithWindows = ParseBool(val, StartWithWindows);
                         else if (key == "debug") DebugInfo = ParseBool(val, DebugInfo);
+                        else if (key == "showstats") ShowStatsOnHover = ParseBool(val, ShowStatsOnHover);
                         else if (key == "mood")
                         {
                             int m;
@@ -795,6 +825,7 @@ namespace MarmaladeDesktopCat
                 sb.AppendLine("pausefullscreen=" + (PauseInFullscreen ? "1" : "0"));
                 sb.AppendLine("startup=" + (StartWithWindows ? "1" : "0"));
                 sb.AppendLine("debug=" + (DebugInfo ? "1" : "0"));
+                sb.AppendLine("showstats=" + (ShowStatsOnHover ? "1" : "0"));
                 sb.AppendLine("mood=" + MoodPreset.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("scale=" + Scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
                 File.WriteAllText(configPath, sb.ToString());
@@ -1099,6 +1130,88 @@ namespace MarmaladeDesktopCat
         }
     }
 
+    internal class SystemStatsHelper
+    {
+        private ulong prevIdle;
+        private ulong prevKernel;
+        private ulong prevUser;
+        private bool hasBaseline = false;
+        private DateTime lastSampleUtc = DateTime.MinValue;
+
+        public int CpuPercent { get; private set; }
+        public int RamPercent { get; private set; }
+
+        public SystemStatsHelper()
+        {
+            CaptureBaseline();
+            SampleMemory();
+        }
+
+        private void CaptureBaseline()
+        {
+            NativeMethods.FILETIME id, kn, us;
+            if (NativeMethods.GetSystemTimes(out id, out kn, out us))
+            {
+                prevIdle = id.ToUInt64();
+                prevKernel = kn.ToUInt64();
+                prevUser = us.ToUInt64();
+                hasBaseline = true;
+                lastSampleUtc = DateTime.UtcNow;
+            }
+        }
+
+        private void SampleMemory()
+        {
+            try
+            {
+                NativeMethods.MEMORYSTATUSEX mem = new NativeMethods.MEMORYSTATUSEX();
+                mem.dwLength = (uint)Marshal.SizeOf(typeof(NativeMethods.MEMORYSTATUSEX));
+                if (NativeMethods.GlobalMemoryStatusEx(ref mem))
+                {
+                    RamPercent = (int)mem.dwMemoryLoad;
+                }
+            }
+            catch { }
+        }
+
+        public void SampleIfNeeded(float minIntervalSec)
+        {
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastSampleUtc).TotalSeconds < minIntervalSec) return;
+            lastSampleUtc = now;
+
+            NativeMethods.FILETIME id, kn, us;
+            if (NativeMethods.GetSystemTimes(out id, out kn, out us))
+            {
+                ulong curIdle = id.ToUInt64();
+                ulong curKernel = kn.ToUInt64();
+                ulong curUser = us.ToUInt64();
+
+                if (hasBaseline)
+                {
+                    ulong idleDiff = (curIdle >= prevIdle) ? (curIdle - prevIdle) : 0;
+                    ulong kernDiff = (curKernel >= prevKernel) ? (curKernel - prevKernel) : 0;
+                    ulong userDiff = (curUser >= prevUser) ? (curUser - prevUser) : 0;
+                    ulong total = kernDiff + userDiff; // kernelTime already includes idleTime
+                    ulong busy = (total >= idleDiff) ? (total - idleDiff) : 0;
+                    if (total > 0)
+                    {
+                        double pct = 100.0 * busy / total;
+                        if (pct < 0.0) pct = 0.0;
+                        if (pct > 100.0) pct = 100.0;
+                        CpuPercent = (int)Math.Round(pct);
+                    }
+                }
+                prevIdle = curIdle;
+                prevKernel = curKernel;
+                prevUser = curUser;
+                hasBaseline = true;
+            }
+
+            SampleMemory();
+        }
+    }
+
     internal enum ParticleKind { Heart, Zzz, Exclaim, Question, Note, Shard, Splash, Ring }
 
     internal class FxParticle
@@ -1228,6 +1341,15 @@ namespace MarmaladeDesktopCat
         public float LaserX, LaserY;
         public bool DebugVisible;
         public string DebugText = "";
+        public float StatsAlpha;
+        public int StatsCpuPct;
+        public int StatsRamPct;
+        public float StatsAnchorX;
+        public float StatsAnchorY;
+        public Rectangle StatsWorkArea;
+        public IntPtr StatsRoomHwnd;
+        public bool StatsAllowTaskbarStrip;
+        public int StatsTaskbarStripH;
 
         public FxOverlay()
         {
@@ -1265,7 +1387,7 @@ namespace MarmaladeDesktopCat
             get
             {
                 return Particles.Count > 0 || Scratches.Count > 0 || PawPrints.Count > 0 ||
-                       Yarn.Active || Fish.Active || Mug.Active || LaserActive || DebugVisible;
+                       Yarn.Active || Fish.Active || Mug.Active || LaserActive || DebugVisible || StatsAlpha > 0.02f;
             }
         }
 
@@ -1416,8 +1538,9 @@ namespace MarmaladeDesktopCat
                 return;
             }
 
-            // Cap FX redraw rate lightly for low CPU
-            if (!wasEmpty && (frameTick % 2 == 1) && !LaserActive) return;
+            // Cap FX redraw rate lightly for low CPU (allow smooth hover tag fades)
+            bool fadingTag = (StatsAlpha > 0.02f && StatsAlpha < 0.98f);
+            if (!wasEmpty && (frameTick % 2 == 1) && !LaserActive && !fadingTag) return;
             wasEmpty = false;
 
             if (!prevDirty.IsEmpty)
@@ -1633,6 +1756,51 @@ namespace MarmaladeDesktopCat
                 }
             }
 
+            if (StatsAlpha > 0.02f)
+            {
+                int a = (int)Math.Max(0, Math.Min(255, Math.Round(StatsAlpha * 255f)));
+                if (a > 4 && !OcclusionUtil.IsPointOccluded(allWindows, StatsRoomHwnd, (int)StatsAnchorX, (int)StatsAnchorY, primaryWa, StatsAllowTaskbarStrip, StatsTaskbarStripH))
+                {
+                    float dpiScale = Math.Max(1.0f, Math.Min(1.5f, g.DpiY / 96f));
+                    using (Font sf = new Font("Segoe UI", 8.0f * dpiScale, FontStyle.Regular))
+                    {
+                        string tag = string.Format("CPU {0}%  RAM {1}%", StatsCpuPct, StatsRamPct);
+                        SizeF sz = g.MeasureString(tag, sf);
+                        int pw = (int)Math.Ceiling(sz.Width) + 12;
+                        int ph = (int)Math.Ceiling(sz.Height) + 6;
+                        int px = (int)Math.Round(StatsAnchorX - pw * 0.5f) - ox;
+                        int py = (int)Math.Round(StatsAnchorY - ph) - oy;
+
+                        int minX = StatsWorkArea.Left - ox + 6;
+                        int maxX = StatsWorkArea.Right - ox - pw - 6;
+                        int minY = StatsWorkArea.Top - oy + 6;
+                        int maxY = StatsWorkArea.Bottom - oy - ph - 6;
+                        if (py < minY) py = Math.Min(maxY, (int)Math.Round(StatsAnchorY + 86f) - oy);
+                        if (px < minX) px = minX;
+                        if (px > maxX) px = maxX;
+                        if (py > maxY) py = maxY;
+
+                        Rectangle pillRect = new Rectangle(px, py, pw, ph);
+                        dirty = Union(dirty, new Rectangle(pillRect.X - 2, pillRect.Y - 2, pillRect.Width + 4, pillRect.Height + 4));
+
+                        bool hot = (StatsCpuPct >= 80 || StatsRamPct >= 85);
+                        Color bgCol = Color.FromArgb(a * 195 / 255, 28, 28, 34);
+                        Color bdCol = hot ? Color.FromArgb(a * 210 / 255, 245, 165, 66) : Color.FromArgb(a * 150 / 255, 220, 224, 232);
+                        Color fgCol = hot ? Color.FromArgb(a, 255, 202, 102) : Color.FromArgb(a, 242, 244, 248);
+
+                        using (GraphicsPath path = CreateRoundedRect(pillRect, 6))
+                        using (SolidBrush bg = new SolidBrush(bgCol))
+                        using (Pen bd = new Pen(bdCol, 1.0f))
+                        using (SolidBrush fg = new SolidBrush(fgCol))
+                        {
+                            g.FillPath(bg, path);
+                            g.DrawPath(bd, path);
+                            g.DrawString(tag, sf, fg, pillRect.X + 6, pillRect.Y + 3);
+                        }
+                    }
+                }
+            }
+
             if (DebugVisible && !string.IsNullOrEmpty(DebugText))
             {
                 using (Font df = new Font("Consolas", 9f, FontStyle.Regular))
@@ -1659,6 +1827,18 @@ namespace MarmaladeDesktopCat
             }
             prevDirty = dirty;
             Push();
+        }
+
+        private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = radius * 2;
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         private static Rectangle Union(Rectangle a, Rectangle b)
@@ -1802,12 +1982,13 @@ namespace MarmaladeDesktopCat
 
         private readonly CatSettings settings = new CatSettings();
         private readonly DesktopIconHelper iconHelper = new DesktopIconHelper();
+        private readonly SystemStatsHelper statsHelper = new SystemStatsHelper();
         private readonly FxOverlay fx = new FxOverlay();
         private readonly Random rng = new Random();
         private readonly System.Windows.Forms.Timer tickTimer = new System.Windows.Forms.Timer();
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
-        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miStartup, miSmall, miMed, miBig, miTidy, miDebug;
+        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miStartup, miSmall, miMed, miBig, miTidy, miDebug, miShowStats;
         private ToolStripMenuItem miMoodNatural, miMoodSleepy, miMoodPlayful;
 
         private List<WindowRoom> rooms = new List<WindowRoom>();
@@ -1944,6 +2125,10 @@ namespace MarmaladeDesktopCat
         private float startleFloorY = 0f;
         private float squashX = 1f, squashY = 1f;
         private float petHoverAccum = 0f;
+        private float hoverStatsTime = 0f;
+        private float hoverStatsLinger = 0f;
+        private float hoverStatsAlpha = 0f;
+        private float trayStatsTimer = 0f;
 
         // Infrequent natural voice cooldowns
         private float voiceGlobalCooldown = 55f;
@@ -2185,6 +2370,17 @@ namespace MarmaladeDesktopCat
                 settings.Save();
             };
             trayMenu.Items.Add(miDebug);
+
+            miShowStats = new ToolStripMenuItem("Show CPU/RAM Tag on Hover");
+            miShowStats.Checked = settings.ShowStatsOnHover;
+            miShowStats.Click += delegate
+            {
+                settings.ShowStatsOnHover = !settings.ShowStatsOnHover;
+                miShowStats.Checked = settings.ShowStatsOnHover;
+                if (!settings.ShowStatsOnHover) { hoverStatsAlpha = 0f; fx.StatsAlpha = 0f; }
+                settings.Save();
+            };
+            trayMenu.Items.Add(miShowStats);
 
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Exit Marmalade", null, delegate { ExitCleanly(); });
@@ -3030,6 +3226,50 @@ namespace MarmaladeDesktopCat
 
             // Step cat AI & physics
             StepStateMachine(dt, cp);
+
+            // Hover CPU/RAM tag & lazy tray tooltip sampling
+            bool hoveringForHud = settings.ShowStatsOnHover && !cursorOccluded && !roomHidden &&
+                                  state != CatState.Hidden && !isDragging &&
+                                  Dist(cp.X, cp.Y, catX, catY - 26f * settings.Scale) < 46f * settings.Scale;
+            if (hoveringForHud)
+            {
+                hoverStatsTime += dt;
+                hoverStatsLinger = 0.22f;
+                if (hoverStatsTime >= 0.22f)
+                    hoverStatsAlpha = Math.Min(1f, hoverStatsAlpha + dt * 6f);
+            }
+            else
+            {
+                hoverStatsTime = 0f;
+                if (hoverStatsLinger > 0f)
+                {
+                    hoverStatsLinger -= dt;
+                }
+                else
+                {
+                    hoverStatsAlpha = Math.Max(0f, hoverStatsAlpha - dt * 5f);
+                }
+            }
+
+            statsHelper.SampleIfNeeded(hoverStatsAlpha > 0.01f ? 1.0f : 3.0f);
+            trayStatsTimer -= dt;
+            if (trayStatsTimer <= 0f && trayIcon != null)
+            {
+                trayStatsTimer = 3.0f;
+                string tip = string.Format("Marmalade | CPU {0}% \u00B7 RAM {1}%", statsHelper.CpuPercent, statsHelper.RamPercent);
+                if (tip.Length > 63) tip = tip.Substring(0, 63);
+                trayIcon.Text = tip;
+            }
+
+            fx.StatsAlpha = hoverStatsAlpha;
+            fx.StatsCpuPct = statsHelper.CpuPercent;
+            fx.StatsRamPct = statsHelper.RamPercent;
+            fx.StatsAnchorX = catX;
+            fx.StatsAnchorY = (state == CatState.HangEdge) ? (catY - 34f * settings.Scale) : (catY - 76f * settings.Scale);
+            fx.StatsWorkArea = wa;
+            fx.StatsRoomHwnd = currentRoomHwnd;
+            fx.StatsAllowTaskbarStrip = allowTaskbarStrip;
+            fx.StatsTaskbarStripH = taskbarStripH;
 
             // Update debug overlay text if active
             if (settings.DebugInfo)
