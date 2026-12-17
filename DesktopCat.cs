@@ -361,6 +361,7 @@ namespace MarmaladeDesktopCat
                 if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
 
                 int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TRANSPARENT) != 0) return true;
                 if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return true;
 
                 if (GetWindowTextLength(hWnd) <= 0) return true;
@@ -382,7 +383,7 @@ namespace MarmaladeDesktopCat
                                  rect.Height >= 140 && rect.Height <= (int)(monWa.Height * 0.85f);
                 wr.IsSmallRoom = smallSize;
                 wr.IsLargeAppWindow = !smallSize;
-                wr.HasHeadroom = (rect.Top - monWa.Top) >= (int)(68f * scale);
+                wr.HasHeadroom = (rect.Top - monWa.Top) >= (int)(76f * scale);
                 all.Add(wr);
                 return true;
             }, IntPtr.Zero);
@@ -1000,7 +1001,7 @@ namespace MarmaladeDesktopCat
             return -1;
         }
 
-        public static bool IsPointOccluded(List<WindowRoom> allWindows, IntPtr roomHwnd, int px, int py, Rectangle primaryWa, bool allowTaskbarStrip)
+        public static bool IsPointOccluded(List<WindowRoom> allWindows, IntPtr roomHwnd, int px, int py, Rectangle primaryWa, bool allowTaskbarStrip, int taskbarStripHeight)
         {
             if (allWindows == null || allWindows.Count == 0) return false;
             int ownerZ = (roomHwnd == IntPtr.Zero) ? int.MaxValue : FindWindowZOrder(allWindows, roomHwnd);
@@ -1010,7 +1011,7 @@ namespace MarmaladeDesktopCat
             {
                 WindowRoom w = allWindows[i];
                 if (w.ZOrder >= ownerZ) break;
-                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && py >= primaryWa.Bottom - 44 && w.Rect.Bottom <= primaryWa.Bottom + 4)
+                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && py >= primaryWa.Bottom - taskbarStripHeight && w.Rect.Bottom <= primaryWa.Bottom + 12)
                     continue;
                 if (w.Rect.Contains(px, py)) return true;
             }
@@ -1018,7 +1019,7 @@ namespace MarmaladeDesktopCat
         }
 
         public static void ApplyOcclusionClip(Graphics g, int offsetX, int offsetY, int width, int height,
-            List<WindowRoom> allWindows, IntPtr roomHwnd, Rectangle primaryWa, bool allowTaskbarStrip)
+            List<WindowRoom> allWindows, IntPtr roomHwnd, Rectangle primaryWa, bool allowTaskbarStrip, int taskbarStripHeight)
         {
             g.SetClip(new Rectangle(0, 0, width, height));
             if (allWindows == null || allWindows.Count == 0) return;
@@ -1038,10 +1039,10 @@ namespace MarmaladeDesktopCat
                 if (!w.Rect.IntersectsWith(worldBox)) continue;
 
                 Rectangle r = w.Rect;
-                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && r.Bottom <= primaryWa.Bottom + 4)
+                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && r.Bottom <= primaryWa.Bottom + 12)
                 {
-                    // Preserve the taskbar top floor strip for Desktop Home unless covered by fullscreen/borderless app
-                    int clippedBottom = Math.Min(r.Bottom, primaryWa.Bottom - 46);
+                    // Preserve enough taskbar floor strip height for the cat's full head & ears
+                    int clippedBottom = Math.Min(r.Bottom, primaryWa.Bottom - taskbarStripHeight);
                     if (clippedBottom <= r.Top) continue;
                     r = new Rectangle(r.Left, r.Top, r.Width, clippedBottom - r.Top);
                 }
@@ -1284,7 +1285,7 @@ namespace MarmaladeDesktopCat
                 float a = Math.Max(0, Math.Min(1, p.Life / p.MaxLife));
                 int alpha = (int)(a * 115);
                 if (alpha <= 2) continue;
-                if (OcclusionUtil.IsPointOccluded(allWindows, p.RoomHwnd, (int)p.X, (int)p.Y, primaryWa, p.Y >= primaryWa.Bottom - 20))
+                if (OcclusionUtil.IsPointOccluded(allWindows, p.RoomHwnd, (int)p.X, (int)p.Y, primaryWa, p.Y >= primaryWa.Bottom - 20, 48))
                     continue;
                 float lx = p.X - ox, ly = p.Y - oy;
                 dirty = Union(dirty, new Rectangle((int)lx - 14, (int)ly - 14, 28, 28));
@@ -1308,7 +1309,7 @@ namespace MarmaladeDesktopCat
                 float a = Math.Max(0, Math.Min(1, s.Life / 2.2f));
                 int alpha = (int)(a * 215);
                 if (alpha <= 2) continue;
-                if (OcclusionUtil.IsPointOccluded(allWindows, s.RoomHwnd, (int)s.X, (int)s.Y, primaryWa, s.Y >= primaryWa.Bottom - 20))
+                if (OcclusionUtil.IsPointOccluded(allWindows, s.RoomHwnd, (int)s.X, (int)s.Y, primaryWa, s.Y >= primaryWa.Bottom - 20, 48))
                     continue;
                 float lx = s.X - ox, ly = s.Y - oy;
                 dirty = Union(dirty, new Rectangle((int)lx - 32, (int)ly - 32, 64, 64));
@@ -1333,7 +1334,7 @@ namespace MarmaladeDesktopCat
             // Coffee mug (occluded per room when resting on window)
             if (Mug.Active)
             {
-                bool occluded = !Mug.Falling && OcclusionUtil.IsPointOccluded(allWindows, Mug.RoomHwnd, (int)Mug.X, (int)Mug.Y, primaryWa, false);
+                bool occluded = !Mug.Falling && OcclusionUtil.IsPointOccluded(allWindows, Mug.RoomHwnd, (int)Mug.X, (int)Mug.Y, primaryWa, false, 0);
                 if (!occluded)
                 {
                     float lx = Mug.X - ox, ly = Mug.Y - oy;
@@ -2603,9 +2604,10 @@ namespace MarmaladeDesktopCat
             tailBalanceOffset += (targetTailBal - tailBalanceOffset) * Math.Min(1f, dt * 6f);
 
             // Determine click-through state based on Z-order occlusion at cursor!
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 8f);
+            int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 10f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
             bool cursorOccluded = (state == CatState.Hidden) ||
-                                  OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip);
+                                  OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH);
             SetClickThrough(cursorOccluded);
 
             // Squash & stretch elastic recovery
@@ -4430,7 +4432,7 @@ namespace MarmaladeDesktopCat
             int winTop = (int)Math.Round(catY - canvasSize + 18f * s);
             if (state == CatState.Climb)
             {
-                winTop = (int)Math.Round(catY - canvasSize / 2f + 18f * s);
+                winTop = (int)Math.Round(catY - canvasSize + 38f * s);
             }
 
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -4440,8 +4442,9 @@ namespace MarmaladeDesktopCat
             g.ResetTransform();
 
             // Z-order room occlusion masking (keeps Desktop Home taskbar floor strip visible)
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 8f && state != CatState.Jump && state != CatState.Fall);
-            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, currentRoomHwnd, wa, allowTaskbarStrip);
+            int taskbarStripH = (int)Math.Ceiling(86f * s);
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 10f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
+            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, currentRoomHwnd, wa, allowTaskbarStrip, taskbarStripH);
 
             // Apply crisp pixel clipping against all 4 borders if stepping behind/peeking out!
             if (clipActive)
