@@ -1861,10 +1861,13 @@ namespace MarmaladeDesktopCat
         private float targetX = 0f;
         private float climbEdgeX = 0f, climbTargetY = 0f;
         private int climbSide = -1; // -1 on left side of window, +1 on right side
-        private int climbSubPhase = 0; // 0: climbing up, 1: top mantle, 2: climbing down
+        private int climbSubPhase = 0; // 0: WallClimbUp, 1: MantleUp, 2: ClimbDown, 3: RunUpCrouch, 4: RunUpSprint, 5: LaunchToWall, 6: EdgeBrace
         private float climbCycle = 0f;
         private float climbMantleT = 0f;
         private float climbParticleAccum = 0f;
+        private float climbRunwayX = 0f;
+        private bool climbHasRunway = false;
+        private float climbPhaseTimer = 0f;
         private int hangSubPhase = 0; // 0: hanging, 1: MantleUp, 2: JumpFromHang wind-up
         private float hangSubTimer = 0f;
         private float hangSwingAngle = 0f;
@@ -2685,7 +2688,8 @@ namespace MarmaladeDesktopCat
                         }
                     }
 
-                    if (!roomHidden && state != CatState.Fall && state != CatState.Jump && state != CatState.Dragged && state != CatState.Hidden)
+                    if (!roomHidden && state != CatState.Fall && state != CatState.Jump && state != CatState.Dragged && state != CatState.Hidden &&
+                        !(state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5)))
                     {
                         NativeMethods.RECT r;
                         if (NativeMethods.GetWindowBounds(currentRoomHwnd, out r))
@@ -2767,7 +2771,8 @@ namespace MarmaladeDesktopCat
 
             // Determine click-through state based on Z-order occlusion at cursor!
             int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
+                                     (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4) && catY >= wa.Bottom - 18f);
             bool cursorOccluded = (state == CatState.Hidden) ||
                                   OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH);
             SetClickThrough(cursorOccluded);
@@ -3388,42 +3393,146 @@ namespace MarmaladeDesktopCat
 
                 case CatState.Climb:
                     {
-                        if (currentRoomHwnd == IntPtr.Zero) { SwitchState(CatState.Fall, 4f); break; }
+                        float s = settings.Scale;
+                        WindowRoom wr = FindRoomByHwnd(currentRoomHwnd);
+                        if (wr == null || !wr.IsClimbable)
+                        {
+                            currentRoomHwnd = IntPtr.Zero;
+                            ridingHwnd = IntPtr.Zero;
+                            vx = 0f; vy = 20f;
+                            SwitchState(CatState.Fall, 4f);
+                            break;
+                        }
 
-                        if (climbSubPhase == 0)
+                        climbEdgeX = climbSide < 0 ? wr.Rect.Left - 8f * s : wr.Rect.Right + 8f * s;
+                        climbTargetY = wr.Rect.Top;
+                        float cornerHangX = climbSide < 0 ? (wr.Rect.Left + 26f * s) : (wr.Rect.Right - 26f * s);
+
+                        if (climbSubPhase == 3)
+                        {
+                            // RunUpCrouch: low anticipation crouch facing window corner
+                            facing = climbSide < 0 ? 1 : -1;
+                            vx = 0f;
+                            squashX = 1.16f; squashY = 0.82f;
+                            climbPhaseTimer -= dt;
+                            if (climbPhaseTimer <= 0f)
+                            {
+                                climbSubPhase = 4; // RunUpSprint
+                                squashX = 1.0f; squashY = 1.0f;
+                            }
+                        }
+                        else if (climbSubPhase == 4)
+                        {
+                            // RunUpSprint: brisk gallop toward edge launch point
+                            facing = climbSide < 0 ? 1 : -1;
+                            float sprintSpeed = 255f * s;
+                            vx = facing * sprintSpeed;
+                            catX += vx * dt;
+                            walkDist += sprintSpeed * dt * 1.4f;
+                            pawPrintTimer -= dt;
+                            if (pawPrintTimer <= 0f)
+                            {
+                                pawPrintTimer = 0.18f;
+                                fx.AddPawPrint(catX, catY - 2f, facing > 0 ? 90f : -90f, IntPtr.Zero);
+                            }
+
+                            float launchX = climbEdgeX - facing * (28f * s);
+                            if ((facing > 0 && catX >= launchX) || (facing < 0 && catX <= launchX))
+                            {
+                                float contactY = Clamp(catY - 82f * s, wr.Rect.Top + 34f * s, wr.Rect.Bottom - 18f * s);
+                                if (catY - contactY > 235f * s)
+                                {
+                                    // Too high without intermediate grip -> abort safely
+                                    currentRoomHwnd = IntPtr.Zero;
+                                    ridingHwnd = IntPtr.Zero;
+                                    vx = 0f;
+                                    SwitchState(CatState.Sit, 3f);
+                                    break;
+                                }
+                                float G = 1280f * s;
+                                float dx = climbEdgeX - catX;
+                                float apexY = Math.Min(catY, contactY) - 24f * s;
+                                float tUp = (float)Math.Sqrt(2.0 * Math.Max(4f, catY - apexY) / G);
+                                float tDown = (float)Math.Sqrt(2.0 * Math.Max(4f, contactY - apexY) / G);
+                                jumpDur = Math.Max(0.18f, tUp + tDown);
+                                vx = dx / jumpDur;
+                                vy = -G * tUp;
+                                jumpT = 0f;
+                                climbSubPhase = 5; // LaunchToWall
+                            }
+                        }
+                        else if (climbSubPhase == 5)
+                        {
+                            // LaunchToWall: diagonal ballistic jump connecting against window edge
+                            float G = 1280f * s;
+                            catX += vx * dt;
+                            catY += vy * dt;
+                            vy += G * dt;
+                            jumpT += dt / Math.Max(0.15f, jumpDur);
+                            if (jumpT >= 1f)
+                            {
+                                catX = climbEdgeX;
+                                catY = Clamp(catY, wr.Rect.Top + 26f * s, wr.Rect.Bottom - 16f * s);
+                                vx = 0f; vy = 0f;
+                                climbSubPhase = 6; // EdgeBrace
+                                climbPhaseTimer = 0.16f;
+                                squashX = 0.84f; squashY = 1.18f;
+                                fx.AddParticle(ParticleKind.Shard, climbEdgeX, catY - 22f * s, -climbSide * 20f, 18f, 0.35f, 2.5f, Color.FromArgb(245, 225, 195));
+                            }
+                        }
+                        else if (climbSubPhase == 6)
+                        {
+                            // EdgeBrace: brief squash contact braced against vertical border before pushing up
+                            catX = climbEdgeX;
+                            facing = climbSide < 0 ? 1 : -1;
+                            climbPhaseTimer -= dt;
+                            if (climbPhaseTimer <= 0f)
+                            {
+                                if (catY <= wr.Rect.Top + 44f * s)
+                                {
+                                    BeginHangOnWindowTop(wr, cornerHangX, -climbSide * 48f);
+                                }
+                                else
+                                {
+                                    climbSubPhase = 0;
+                                    climbCycle = 0f;
+                                }
+                            }
+                        }
+                        else if (climbSubPhase == 0)
                         {
                             // Paw-over-paw alternating pull with tiny grip pause (~80ms)
-                            climbCycle += dt * 3.0f;
+                            climbCycle += dt * 3.1f;
                             float halfFrac = (climbCycle * 2f) % 1f;
                             catX = climbEdgeX;
                             facing = climbSide < 0 ? 1 : -1;
 
                             if (halfFrac < 0.68f)
                             {
-                                float pullSpeed = 148f * settings.Scale;
+                                float pullSpeed = 152f * s;
                                 catY -= pullSpeed * dt;
                                 climbParticleAccum += dt;
-                                if (climbParticleAccum >= 0.42f)
+                                if (climbParticleAccum >= 0.40f)
                                 {
                                     climbParticleAccum = 0f;
-                                    fx.AddParticle(ParticleKind.Shard, climbEdgeX, catY - 24f * settings.Scale, -climbSide * 18f, 22f, 0.35f, 2.5f, Color.FromArgb(245, 225, 195));
+                                    fx.AddParticle(ParticleKind.Shard, climbEdgeX, catY - 24f * s, -climbSide * 18f, 22f, 0.35f, 2.5f, Color.FromArgb(245, 225, 195));
                                 }
                             }
 
-                            if (catY <= climbTargetY + 14f * settings.Scale)
+                            if (catY <= climbTargetY + 24f * s)
                             {
-                                climbSubPhase = 1;
-                                climbMantleT = 0f;
+                                // Catch the roof corner lip into HangEdge!
+                                BeginHangOnWindowTop(wr, cornerHangX, -climbSide * 42f);
                             }
                         }
                         else if (climbSubPhase == 1)
                         {
-                            // Top-corner mantle / pull-over (~0.35s)
+                            // Direct MantleUp (~0.35s)
                             climbMantleT += dt / 0.35f;
-                            float endX = climbSide < 0 ? (ridingRect.Left + 28f * settings.Scale) : (ridingRect.Right - 28f * settings.Scale);
+                            float endX = climbSide < 0 ? (wr.Rect.Left + 28f * s) : (wr.Rect.Right - 28f * s);
                             float t = Clamp(climbMantleT, 0f, 1f);
                             catX = climbEdgeX + (endX - climbEdgeX) * t;
-                            catY = (climbTargetY + 14f * settings.Scale) * (1f - t) + climbTargetY * t;
+                            catY = (climbTargetY + 14f * s) * (1f - t) + climbTargetY * t;
                             if (climbMantleT >= 1f)
                             {
                                 catX = endX;
@@ -3442,21 +3551,21 @@ namespace MarmaladeDesktopCat
                             facing = climbSide < 0 ? 1 : -1;
                             if (halfFrac < 0.7f)
                             {
-                                catY += 135f * settings.Scale * dt;
+                                catY += 135f * s * dt;
                             }
                             if (catY >= climbTargetY)
                             {
                                 catY = climbTargetY;
                                 currentRoomHwnd = IntPtr.Zero;
                                 ridingHwnd = IntPtr.Zero;
-                                if (Math.Abs(floorY - catY) < 28f * settings.Scale)
+                                if (Math.Abs(floorY - catY) < 28f * s)
                                 {
                                     catY = floorY;
                                     SwitchState(CatState.Sit, 4f);
                                 }
                                 else
                                 {
-                                    BeginJumpTo(Clamp(catX - climbSide * 24f * settings.Scale, wa.Left + 36, wa.Right - 36), floorY, false, IntPtr.Zero, CatState.Sit, false, 0);
+                                    BeginJumpTo(Clamp(catX - climbSide * 24f * s, wa.Left + 36, wa.Right - 36), floorY, false, IntPtr.Zero, CatState.Sit, false, 0);
                                 }
                             }
                         }
@@ -3968,15 +4077,24 @@ namespace MarmaladeDesktopCat
                 if (wr == null || !wr.IsClimbable) return false;
                 float edgeX = approachSide < 0 ? wr.Rect.Left - 8f * s : wr.Rect.Right + 8f * s;
                 float grabY = Clamp(wr.Rect.Bottom - 26f * s, wr.Rect.Top + 42f * s, wr.Rect.Bottom - 16f * s);
+                currentRoomHwnd = wr.Hwnd;
+                ridingHwnd = wr.Hwnd;
+                ridingRect = wr.Rect;
+                roomVisitTimer = (float)rng.Next(20, 44);
+                climbSide = approachSide;
+                climbEdgeX = edgeX;
+                climbTargetY = wr.Rect.Top;
+
+                if (climbHasRunway && Math.Abs(catX - climbRunwayX) <= 32f * s)
+                {
+                    climbSubPhase = 3; // RunUpCrouch -> Sprint -> LaunchToWall -> EdgeBrace -> HangEdge!
+                    climbPhaseTimer = 0.24f;
+                    facing = climbSide < 0 ? 1 : -1;
+                    SwitchState(CatState.Climb, 10f);
+                    return true;
+                }
                 if (Math.Abs(catY - grabY) <= 34f * s && Math.Abs(catX - edgeX) <= 30f * s)
                 {
-                    currentRoomHwnd = wr.Hwnd;
-                    ridingHwnd = wr.Hwnd;
-                    ridingRect = wr.Rect;
-                    roomVisitTimer = (float)rng.Next(20, 44);
-                    climbSide = approachSide;
-                    climbEdgeX = edgeX;
-                    climbTargetY = wr.Rect.Top;
                     climbSubPhase = 0;
                     climbCycle = 0f;
                     catX = climbEdgeX;
@@ -3990,6 +4108,8 @@ namespace MarmaladeDesktopCat
                     BeginJumpTo(edgeX, grabY, false, wr.Hwnd, CatState.Climb, true, approachSide);
                     return true;
                 }
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
                 return false;
             }
             else if (approachGoal == ApproachGoal.BatIconTarget || approachGoal == ApproachGoal.HopToTarget)
@@ -4176,34 +4296,38 @@ namespace MarmaladeDesktopCat
         private bool TryStartClimbWindow(WindowRoom wr)
         {
             if (wr == null || !wr.IsClimbable) return false;
+            float s = settings.Scale;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            float runwayDist = (85f + (float)rng.Next(55)) * s;
+
             int side = 0;
-            if (wr.LeftUnoccluded && wr.RightUnoccluded)
+            bool leftSpace = wr.LeftUnoccluded && (wr.Rect.Left - wa.Left >= 55f * s);
+            bool rightSpace = wr.RightUnoccluded && (wa.Right - wr.Rect.Right >= 55f * s);
+            if (leftSpace && rightSpace)
                 side = (Math.Abs(catX - wr.Rect.Left) <= Math.Abs(catX - wr.Rect.Right)) ? -1 : 1;
+            else if (leftSpace) side = -1;
+            else if (rightSpace) side = 1;
             else if (wr.LeftUnoccluded) side = -1;
             else if (wr.RightUnoccluded) side = 1;
             else return false;
 
-            float s = settings.Scale;
             float edgeX = side < 0 ? wr.Rect.Left - 8f * s : wr.Rect.Right + 8f * s;
-            float grabY = Clamp(wr.Rect.Bottom - 26f * s, wr.Rect.Top + 42f * s, wr.Rect.Bottom - 16f * s);
-            float walkTarget = Clamp(edgeX, Screen.PrimaryScreen.WorkingArea.Left + 24, Screen.PrimaryScreen.WorkingArea.Right - 24);
+            float desiredRunway = (side < 0) ? (wr.Rect.Left - runwayDist) : (wr.Rect.Right + runwayDist);
+            float clampedRunway = Clamp(desiredRunway, wa.Left + 26f * s, wa.Right - 26f * s);
+            float availRunway = Math.Abs(clampedRunway - edgeX);
 
-            // Walk first to the base/jump launch spot rather than teleporting!
             approachGoal = ApproachGoal.ClimbWindowSide;
             approachHwnd = wr.Hwnd;
             approachSide = side;
-            if (Math.Abs(catX - walkTarget) <= 32f * s && Math.Abs(catY - grabY) <= 32f * s)
+            climbHasRunway = (availRunway >= 55f * s);
+            climbRunwayX = climbHasRunway ? clampedRunway : Clamp(edgeX, wa.Left + 26f * s, wa.Right - 26f * s);
+
+            if (Math.Abs(catX - climbRunwayX) <= 24f * s)
             {
                 return HandleApproachArrival();
             }
-            if (Math.Abs(catX - edgeX) <= 180f * s && catY - grabY <= 230f * s && Math.Abs(catY - grabY) > 36f * s)
-            {
-                approachGoal = ApproachGoal.None;
-                BeginJumpTo(edgeX, grabY, false, wr.Hwnd, CatState.Climb, true, side);
-                return true;
-            }
-            targetX = (Math.Abs(catX - walkTarget) > 150f * s) ? (walkTarget - Math.Sign(walkTarget - catX) * 110f * s) : walkTarget;
-            SwitchState(CatState.Walk, 6.0f);
+            targetX = climbRunwayX;
+            SwitchState(CatState.Walk, 7.0f);
             return true;
         }
 
@@ -4903,9 +5027,10 @@ namespace MarmaladeDesktopCat
         {
             float s = settings.Scale;
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            bool climbGrounded = (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5));
             int winLeft = (int)Math.Round(catX - canvasSize / 2f);
             int winTop = (int)Math.Round(catY - canvasSize + 18f * s);
-            if (state == CatState.Climb)
+            if (state == CatState.Climb && !climbGrounded)
             {
                 winTop = (int)Math.Round(catY - canvasSize + 38f * s);
             }
@@ -4922,8 +5047,10 @@ namespace MarmaladeDesktopCat
 
             // Z-order room occlusion masking (keeps Desktop Home taskbar floor strip visible)
             int taskbarStripH = (int)Math.Ceiling(86f * s);
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
-            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, currentRoomHwnd, wa, allowTaskbarStrip, taskbarStripH);
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
+                                     (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4) && catY >= wa.Bottom - 18f);
+            IntPtr occRoom = (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5)) ? IntPtr.Zero : currentRoomHwnd;
+            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, occRoom, wa, allowTaskbarStrip, taskbarStripH);
 
             // Apply crisp pixel clipping against all 4 borders if stepping behind/peeking out!
             if (clipActive)
@@ -4960,9 +5087,9 @@ namespace MarmaladeDesktopCat
             g.TranslateTransform(footX, footY);
             g.ScaleTransform(facing * s * squashX, s * squashY);
 
-            if (state == CatState.Jump)
+            if (state == CatState.Jump || (state == CatState.Climb && climbSubPhase == 5))
             {
-                if (jumpPhase == 1)
+                if (jumpPhase == 1 || state == CatState.Climb)
                 {
                     float pitchRad = (float)Math.Atan2(vy, Math.Max(40f, Math.Abs(vx)));
                     float pitchDeg = Clamp(pitchRad * 57.2958f, -36f, 38f);
@@ -4980,7 +5107,8 @@ namespace MarmaladeDesktopCat
             }
 
             // Soft ground shadow (skip while mid-air / climbing / hanging / peeking behind edge)
-            if (state != CatState.Fall && state != CatState.Dragged && state != CatState.Climb &&
+            if (state != CatState.Fall && state != CatState.Dragged &&
+                !(state == CatState.Climb && (climbSubPhase != 3 && climbSubPhase != 4)) &&
                 state != CatState.HangEdge && state != CatState.Peek && state != CatState.EnterEdge &&
                 !(state == CatState.Jump && jumpPhase == 1))
             {
@@ -4988,7 +5116,7 @@ namespace MarmaladeDesktopCat
                     g.FillEllipse(sh, -25, -5, 50, 9);
             }
 
-            if (state == CatState.Climb)
+            if (state == CatState.Climb && !climbGrounded)
                 DrawClimbingCat();
             else if (state == CatState.HangEdge)
                 DrawHangingCat();
@@ -5340,9 +5468,9 @@ namespace MarmaladeDesktopCat
 
         private void DrawWalkingCat()
         {
-            bool running = (state == CatState.Run || state == CatState.PlayYarn || state == CatState.ChaseLaser);
-            bool jumping = (state == CatState.Jump);
-            bool crouch = (jumping && jumpPhase == 0);
+            bool running = (state == CatState.Run || state == CatState.PlayYarn || state == CatState.ChaseLaser || (state == CatState.Climb && climbSubPhase == 4));
+            bool jumping = (state == CatState.Jump || (state == CatState.Climb && climbSubPhase == 5));
+            bool crouch = ((state == CatState.Jump && jumpPhase == 0) || (state == CatState.Climb && climbSubPhase == 3));
             bool startled = (state == CatState.Startled);
             bool wiggling = (state == CatState.ChaseMouse && chaseWiggling);
             float phase = (state == CatState.Idle || crouch) ? 0f : walkDist * (running ? 0.2f : 0.17f);
