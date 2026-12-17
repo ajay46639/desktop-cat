@@ -1760,6 +1760,7 @@ namespace MarmaladeDesktopCat
         private bool sleepyMode = false;
         private int sleepTickSkip = 0;
         private float runAfterStartleTimer = 0f;
+        private float startleFloorY = 0f;
         private float squashX = 1f, squashY = 1f;
         private float petHoverAccum = 0f;
 
@@ -2605,7 +2606,7 @@ namespace MarmaladeDesktopCat
 
             // Determine click-through state based on Z-order occlusion at cursor!
             int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 10f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
             bool cursorOccluded = (state == CatState.Hidden) ||
                                   OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH);
             SetClickThrough(cursorOccluded);
@@ -2695,7 +2696,7 @@ namespace MarmaladeDesktopCat
                 state != CatState.Sleep && sleepiness < 76f)
             {
                 float dCursor = Dist(cp.X, cp.Y, catX, catY - 26f * settings.Scale);
-                if (cursorSpeed > 180f && dCursor < 460f && rng.NextDouble() < 0.05)
+                if (cursorSpeed > 180f && cursorSpeed < 750f && dCursor < 340f && rng.NextDouble() < 0.05)
                 {
                     cursorNoticeCooldown = 8f;
                     curiosity = Math.Min(100f, curiosity + 14f);
@@ -2803,6 +2804,16 @@ namespace MarmaladeDesktopCat
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             Rectangle vScreen = SystemInformation.VirtualScreen;
             float floorY = wa.Bottom;
+
+            // Enforce ground invariant: grounded states at Desktop Home can never float in open air
+            if (currentRoomHwnd == IntPtr.Zero && !isPerchedOnIcon && !clipActive && catY < floorY - 3f &&
+                (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf ||
+                 state == CatState.Groom || state == CatState.Stretch || state == CatState.BellyRoll ||
+                 state == CatState.Walk || state == CatState.Run || state == CatState.SwatCursor || state == CatState.Scratch))
+            {
+                vx = 0f; vy = 0f;
+                SwitchState(CatState.Fall, 4f);
+            }
 
             switch (state)
             {
@@ -2974,9 +2985,16 @@ namespace MarmaladeDesktopCat
                 case CatState.Startled:
                     runAfterStartleTimer -= dt;
                     catY += vy * dt;
-                    vy += 650f * dt;
-                    if (runAfterStartleTimer <= 0f)
+                    vy += 780f * dt;
+                    if (catY >= startleFloorY)
                     {
+                        catY = startleFloorY;
+                        vy = 0f;
+                    }
+                    if (runAfterStartleTimer <= 0f && catY >= startleFloorY - 1f)
+                    {
+                        catY = startleFloorY;
+                        vy = 0f;
                         facing = (cp.X > catX) ? -1 : 1;
                         // Flee across floor or dive into a nearby window edge!
                         WindowRoom near = FindNearestRoomForEscape();
@@ -3717,6 +3735,7 @@ namespace MarmaladeDesktopCat
             for (int i = 0; i < cachedIcons.Count; i++)
             {
                 DesktopIconInfo ic = cachedIcons[i];
+                if (!IsIconVisibleOnDesktop(ic)) continue;
                 float px = ic.ScreenPos.X + 28f;
                 float py = ic.ScreenPos.Y + 6f;
                 if (Dist(px, py, catX, catY) < 28f) continue;
@@ -3758,12 +3777,20 @@ namespace MarmaladeDesktopCat
             return found;
         }
 
+        private bool IsIconVisibleOnDesktop(DesktopIconInfo ic)
+        {
+            if (ic == null) return false;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            return !OcclusionUtil.IsPointOccluded(allVisibleWindows, IntPtr.Zero, ic.ScreenPos.X + 28, ic.ScreenPos.Y + 18, wa, false, 0);
+        }
+
         private DesktopIconInfo FindIconNearPoint(float x, float y, float maxRadius)
         {
             DesktopIconInfo best = null;
             float bestD = maxRadius;
             for (int i = 0; i < cachedIcons.Count; i++)
             {
+                if (!IsIconVisibleOnDesktop(cachedIcons[i])) continue;
                 float d = Dist(x, y, cachedIcons[i].ScreenPos.X + 28f, cachedIcons[i].ScreenPos.Y + 24f);
                 if (d < bestD)
                 {
@@ -3818,13 +3845,13 @@ namespace MarmaladeDesktopCat
                 }
             }
 
-            // Is cursor above or on a climbable small window?
+            // Is cursor resting near the top ledge of a climbable small window?
             for (int i = 0; i < rooms.Count; i++)
             {
                 WindowRoom wr = rooms[i];
                 if (!wr.IsClimbable) continue;
                 if (cp.X >= wr.Rect.Left - 20 && cp.X <= wr.Rect.Right + 20 &&
-                    cp.Y >= wr.Rect.Top - 55 && cp.Y <= wr.Rect.Bottom)
+                    cp.Y >= wr.Rect.Top - 55 && cp.Y <= wr.Rect.Top + 42)
                 {
                     if (currentRoomHwnd == IntPtr.Zero && wr.Rect.Top < catY - 40f * s)
                     {
@@ -3977,15 +4004,14 @@ namespace MarmaladeDesktopCat
         {
             clipActive = false;
             approachGoal = ApproachGoal.None;
-            currentRoomHwnd = IntPtr.Zero;
-            ridingHwnd = IntPtr.Zero;
             isPerchedOnIcon = false;
-            vy = -120f;
-            runAfterStartleTimer = 0.25f;
+            startleFloorY = GetCurrentSurfaceFloorY();
+            vy = -110f;
+            runAfterStartleTimer = 0.28f;
             squashX = 0.85f; squashY = 1.24f;
             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 62 * settings.Scale, 0, -25, 0.85f, 15, Color.FromArgb(255, 198, 42));
             if (settings.SoundEnabled) CatAudio.PlaySqueak();
-            SwitchState(CatState.Startled, 0.3f);
+            SwitchState(CatState.Startled, 0.4f);
         }
 
         private void TriggerStartleAndFall()
@@ -4331,17 +4357,20 @@ namespace MarmaladeDesktopCat
                     if (cachedIcons.Count > 0)
                     {
                         DesktopIconInfo ic = cachedIcons[rng.Next(cachedIcons.Count)];
-                        float ix = ic.ScreenPos.X + 28f;
-                        float iy = ic.ScreenPos.Y + 6f;
-                        float sx, sy; bool finalStep; IntPtr stepWin;
-                        if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                        if (IsIconVisibleOnDesktop(ic))
                         {
-                            targetIcon = ic;
-                            isPerchedOnIcon = true;
-                            approachGoal = finalStep ? ApproachGoal.None : ApproachGoal.HopToTarget;
-                            hopGoalX = ix; hopGoalY = iy;
-                            BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, CatState.Sit, false, 0);
-                            break;
+                            float ix = ic.ScreenPos.X + 28f;
+                            float iy = ic.ScreenPos.Y + 6f;
+                            float sx, sy; bool finalStep; IntPtr stepWin;
+                            if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                            {
+                                targetIcon = ic;
+                                isPerchedOnIcon = true;
+                                approachGoal = finalStep ? ApproachGoal.None : ApproachGoal.HopToTarget;
+                                hopGoalX = ix; hopGoalY = iy;
+                                BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, CatState.Sit, false, 0);
+                                break;
+                            }
                         }
                     }
                     SwitchState(CatState.Sit, 8f);
@@ -4353,17 +4382,20 @@ namespace MarmaladeDesktopCat
                     if (cachedIcons.Count > 0)
                     {
                         DesktopIconInfo ic = cachedIcons[rng.Next(cachedIcons.Count)];
-                        float ix = ic.ScreenPos.X + 28f;
-                        float iy = ic.ScreenPos.Y + 6f;
-                        float sx, sy; bool finalStep; IntPtr stepWin;
-                        if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                        if (IsIconVisibleOnDesktop(ic))
                         {
-                            targetIcon = ic;
-                            isPerchedOnIcon = true;
-                            approachGoal = ApproachGoal.BatIconTarget;
-                            hopGoalX = ix; hopGoalY = iy;
-                            BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, finalStep ? CatState.BatIcon : CatState.Sit, false, 0);
-                            break;
+                            float ix = ic.ScreenPos.X + 28f;
+                            float iy = ic.ScreenPos.Y + 6f;
+                            float sx, sy; bool finalStep; IntPtr stepWin;
+                            if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                            {
+                                targetIcon = ic;
+                                isPerchedOnIcon = true;
+                                approachGoal = ApproachGoal.BatIconTarget;
+                                hopGoalX = ix; hopGoalY = iy;
+                                BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, finalStep ? CatState.BatIcon : CatState.Sit, false, 0);
+                                break;
+                            }
                         }
                     }
                     SwitchState(CatState.Sit, 8f);
@@ -4443,7 +4475,7 @@ namespace MarmaladeDesktopCat
 
             // Z-order room occlusion masking (keeps Desktop Home taskbar floor strip visible)
             int taskbarStripH = (int)Math.Ceiling(86f * s);
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 10f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
             OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, currentRoomHwnd, wa, allowTaskbarStrip, taskbarStripH);
 
             // Apply crisp pixel clipping against all 4 borders if stepping behind/peeking out!
