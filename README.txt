@@ -2,7 +2,7 @@ MARMALADE - Lightweight Custom Windows Desktop Cat (.exe)
 ==========================================================
 
 Zero installs, zero Python/Node/Electron bloat. Compiles natively on Windows 10/11
-using the built-in .NET Framework 4.x C# compiler into a tiny ~40 KB DesktopCat.exe.
+using the built-in .NET Framework 4.x C# compiler into a tiny ~112 KB DesktopCat.exe.
 
 QUICK START
 -----------
@@ -20,15 +20,22 @@ WHAT MARMALADE DOES
   - Walks, sits, loafs, stretches, belly-rolls, grooms, and naps across 4 cozy sleep poses
     (curled cinnamon roll, loaf nap, chin-down flat, and belly stretch) with subtle breathing,
     ear twitches, and dream paw flicks.
-  - Real feline physics: true 3-phase parabolic jumps (crouch, gravity arc, landing balance)
-    and dedicated vertical paw-over-paw climbing + top-corner mantle onto small restored
-    floating windows (never maximized, snapped full-height, or off-screen windows).
+  - Real feline physics: true 3-phase parabolic jumps (crouch, gravity arc, landing balance),
+    top-edge hanging (HangEdge) with front paws & damped pendulum swing + jump-off/drop
+    exits, and multi-phase climbing (run-up -> sprint -> edge-support kick -> paw-over-paw
+    ascent -> roof hang -> mantle up) onto small restored floating windows (never maximized,
+    snapped full-height, or off-screen windows).
   - True per-window room ownership & Z-order occlusion: switching apps naturally occludes
     Marmalade behind foreground windows (with automatic click-through), and minimizing a
     room window makes Marmalade vanish with it (waking inside if restored soon, or slipping
     back to Desktop Home).
   - Enters open windows from any unoccluded edge (left, right, top, or bottom) using crisp
     border clipping, visits briefly, then slips back to Desktop Home.
+* Natural formant-synthesized cat voices (in-memory 22050 Hz WAV, no external audio files):
+  - Soft Meow (3 cached variants), playful Trill/Chirp, soft Purr, sleepy Sigh, and tiny
+    Squeak with non-overlapping Interlocked playback and infrequent contextual triggers
+    (long cooldowns; silent while asleep or paused in fullscreen). Toggle anytime via
+    "Meow Voice (Natural)" in the tray menu.
 * Real cat mischief & desktop icon play (safe & undoable!):
   - Treats real desktop icons as stepping-stone platforms to hop across, sit on, or bat
     (nudging gently when Mischief Mode is ON; click "Tidy Up Nudged Icons" anytime).
@@ -37,9 +44,14 @@ WHAT MARMALADE DOES
     cooldown when Mischief Mode is ON).
   - Rarely spawns and knocks a tiny cartoon coffee mug off a small window corner!
 * Always interactive with your mouse:
-  - Continuous cursor awareness: eyes, pupils, and ears track your cursor smoothly!
-  - Stalks, wiggles, pounces with real jumps, bats upward at hovering cursors, and hops/climbs
-    upward to pursue elevated cursors.
+  - Smooth neck-pivoted head rotation, ear swivel, and pupil tracking within cursor radius
+    (anti-owl angle clamps, smooth relaxation outside radius, smart facing flip when behind).
+  - Stable-cursor pounce: leave your mouse still in range (~1.8-3.6s) and Marmalade may
+    lock on, step back if tight, butt-wiggle, sprint run-up, and launch a parabolic pounce
+    (showing "?" if you move the cursor mid-air).
+  - Hover CPU/RAM tag: hovering briefly over Marmalade displays a compact "CPU xx%  RAM xx%"
+    pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
+    GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
   - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
     without running away from normal playful cursor movement.
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
@@ -47,9 +59,19 @@ WHAT MARMALADE DOES
 * Extras via right-clicking the cat or the system tray icon:
   - Call Marmalade Here / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
-  - Toggles: Mischief Mode, Elusive Mode, Meow & Purr Sounds (synthesized in RAM, OFF by
-    default), Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
+  - Toggles: Mischief Mode, Elusive Mode, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
+    Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
     Tidy Up Nudged Icons, Debug / Behavior Info, Exit.
+
+TUNING CONSTANTS IN DesktopCat.cs
+---------------------------------
+* Voice cooldowns & variants: CatAudio + CatForm.TrySpeak() / voiceGlobalCooldown (~120-300s)
+* Head & ear tracking radius: CatForm.OnTick() (innerDead = 16px, minTrackR = 42px,
+  maxTrackR = 360px, headAngleDeg clamped to -26..+22 deg, flip delay 0.55s)
+* Stable-cursor pounce: CatForm.OnTick() / CanStartStableCursorPounce() / BeginStableCursorPounce()
+  (stableThresholdSec = 1.8-3.6s, <= 8px jitter, 110-420px range, 35-85s cooldown)
+* Hover CPU/RAM tag: CatForm.OnTick() (hoverStatsTime >= 0.22s, linger 0.22s, 1.0s poll)
+  and FxOverlay.RenderIfNeeded() (Segoe UI 8pt pill font, clamped inside WorkingArea)
 
 UNINSTALL
 ---------

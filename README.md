@@ -2,7 +2,7 @@
 
 A lightweight, zero-dependency **orange tabby desktop companion** written in pure C# (Win32 + GDI+) that lives on your Windows 10/11 desktop, treats open windows as real rooms, chases your cursor, hops across desktop icons, and naps along your taskbar.
 
-> **Zero bloat:** No Python, no Node.js, no Electron, no external DLLs. Compiles natively in ~2 seconds using Windows' built-in `.NET Framework 4.x` compiler into a tiny **~93 KB** standalone `DesktopCat.exe`.
+> **Zero bloat:** No Python, no Node.js, no Electron, no external DLLs. Compiles natively in ~2 seconds using Windows' built-in `.NET Framework 4.x` compiler into a tiny **~112 KB** standalone `DesktopCat.exe`.
 
 ---
 
@@ -43,13 +43,15 @@ cd desktop-cat
 
 ### 🐈 Real Feline Physics & Behavior
 - **Zero fake levitation:** Every jump is a true 3-phase ballistic parabola (**crouch anticipation → gravity arc → landing recovery**).
-- **Dedicated wall climbing:** Walks/jumps to the base of a small window's side edge, climbs paw-over-paw with grip pauses and a swaying counterbalance tail, and mantles over the top corner.
+- **Top-edge hanging & run-up climbing:** Walks back for a runway, crouches, sprints into an edge-support kick against a small window's border, climbs paw-over-paw, hangs off the top edge (`HangEdge`) with dangling paws & pendulum swing, then mantles up or jumps off.
+- **Natural formant cat voices:** In-memory 22050 Hz PCM formant synthesis (soft meows, trills, purrs, sleepy sighs, squeaks) with non-overlapping playback and long contextual cooldowns.
 - **4 cozy sleep poses:** Curled cinnamon roll, loaf nap, chin-down flat nap, and belly stretch — with gentle breathing, occasional ear twitches, dream paw flicks, and sparse `z` bubbles.
 - **Anti-repetition Utility AI:** Internal drives (*sleepiness*, *curiosity*, *playfulness*, *mischief*) + per-action cooldowns + 5-action history buffer keep behavior organic and unrepetitive.
 
 ### 🖱️ Mouse & Mischief Interactions
-- **Continuous gaze & ear tracking:** Eyes, pupils, and ears smoothly follow your cursor — even while loafing or napping.
-- **Cursor hunting & vertical pursuit:** Stalks, wiggles, pounces with real jumps, bats upward at a hovering cursor, and hops across visible desktop icons or climbs small windows to reach it.
+- **Radius neck-pivoted head & ear tracking:** Head rotates smoothly around the neck joint (`-26°..+22°`), ears swivel, and pupils track your cursor within `42–360px` (turning around smoothly if your cursor stays behind it).
+- **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Marmalade locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
+- **Hover CPU & RAM tag:** Hovering briefly over Marmalade displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
 - **Safe & undoable mischief:**
@@ -71,7 +73,8 @@ cd desktop-cat
 | **Personality Mood** | *Natural Cat (Balanced)*, *Sleepy Loaf*, or *Playful Hunter* |
 | **Mischief Mode** | Toggle icon nudging, bell taps (`Win+N`), and mug knocking |
 | **Elusive Mode** | Toggle dodging direct grab attempts |
-| **Meow & Purr Sounds** | In-memory synthesized WAV audio (OFF by default) |
+| **Meow Voice (Natural)** | In-memory 22050 Hz formant-synthesized cat voices (ON by default, infrequent) |
+| **Show CPU/RAM Tag on Hover** | Toggle compact `CPU xx%  RAM xx%` hover pill tag (ON by default) |
 | **Pause in Fullscreen Apps** | Automatically hides & pauses during games or fullscreen video |
 | **Start with Windows** | Toggle `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` |
 | **Cat Size** | `Small (75%)` / `Medium (100%)` / `Large (130%)` |
