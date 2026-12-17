@@ -1888,6 +1888,11 @@ namespace MarmaladeDesktopCat
         private float sleepPoseShiftTimer = 95f;
         private float sleepPeekTimer = 0f;
         private float gazeX = 0f, gazeY = 0f;
+        private float headTrackWeight = 0f;
+        private float headAngleDeg = 0f;
+        private float headShiftX = 0f, headShiftY = 0f;
+        private float earSwivelOffset = 0f;
+        private float cursorBehindTimer = 0f;
         private float tailBalanceOffset = 0f;
         private float slowBlinkTimer = 0f;
         private float cursorFollowTimer = 0f;
@@ -2753,31 +2758,84 @@ namespace MarmaladeDesktopCat
                 cursorStillTimer += dt;
             }
 
-            // Smooth gaze & ear tracking toward cursor
-            float headWorldX = catX + facing * 10f * settings.Scale;
-            float headWorldY = catY - 36f * settings.Scale;
-            float gx = cp.X - headWorldX;
-            float gy = cp.Y - headWorldY;
-            float gLen = (float)Math.Sqrt(gx * gx + gy * gy);
-            float targetGazeX = 0f, targetGazeY = 0f;
-            if (gLen > 4f && gLen < 900f)
-            {
-                targetGazeX = Clamp((gx * facing) / 140f, -1f, 1f);
-                targetGazeY = Clamp(gy / 140f, -1f, 1f);
-            }
-            gazeX += (targetGazeX - gazeX) * Math.Min(1f, dt * 8f);
-            gazeY += (targetGazeY - gazeY) * Math.Min(1f, dt * 8f);
-
-            // Tail balance counters horizontal motion
-            float targetTailBal = Clamp(-vx * 0.04f, -12f, 12f);
-            tailBalanceOffset += (targetTailBal - tailBalanceOffset) * Math.Min(1f, dt * 6f);
-
             // Determine click-through state based on Z-order occlusion at cursor!
             int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
             bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1));
             bool cursorOccluded = (state == CatState.Hidden) ||
                                   OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH);
             SetClickThrough(cursorOccluded);
+
+            // Smooth radius-based neck-pivoted head, ear & pupil tracking (frame-rate independent)
+            float sScale = settings.Scale;
+            float innerDead = 16f * sScale;
+            float minTrackR = 42f * sScale;
+            float maxTrackR = 360f * sScale;
+            float neckWorldX = catX + facing * 10f * sScale;
+            float neckWorldY = catY - 30f * sScale;
+            float rawDx = cp.X - neckWorldX;
+            float rawDy = cp.Y - neckWorldY;
+            float distNeck = (float)Math.Sqrt(rawDx * rawDx + rawDy * rawDy);
+            float localDx = rawDx * facing;
+
+            float desiredTrackW = 0f;
+            if (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf ||
+                state == CatState.Groom || state == CatState.Peek || state == CatState.SwatCursor ||
+                state == CatState.ChaseMouse || state == CatState.PressBell || state == CatState.Walk)
+            {
+                desiredTrackW = 1.0f;
+            }
+            else if (state == CatState.Sleep && sleepPeekTimer > 0f && distNeck < 150f * sScale)
+            {
+                desiredTrackW = 0.35f;
+            }
+
+            if (!cursorOccluded && desiredTrackW > 0.6f && !isDragging && !isCursorFollowing &&
+                (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf || state == CatState.SwatCursor) &&
+                distNeck >= minTrackR && distNeck <= maxTrackR && localDx < -18f * sScale)
+            {
+                cursorBehindTimer += dt;
+                if (cursorBehindTimer > 0.55f)
+                {
+                    facing = -facing;
+                    cursorBehindTimer = 0f;
+                    localDx = -localDx;
+                }
+            }
+            else
+            {
+                cursorBehindTimer = 0f;
+            }
+
+            float targetGazeX = 0f, targetGazeY = 0f;
+            float targetHeadAngle = 0f, targetShiftX = 0f, targetShiftY = 0f, targetEarSwivel = 0f;
+            if (!cursorOccluded && desiredTrackW > 0f && distNeck > innerDead && distNeck <= maxTrackR)
+            {
+                float ramp = (distNeck < minTrackR) ? Clamp((distNeck - innerDead) / Math.Max(1f, minTrackR - innerDead), 0f, 1f) : 1f;
+                float activeW = desiredTrackW * ramp;
+                float forwardDx = Math.Max(22f * sScale, localDx);
+                float rawDeg = (float)(Math.Atan2(rawDy, forwardDx) * (180.0 / Math.PI));
+
+                targetHeadAngle = Clamp(rawDeg * 0.65f, -26f, 22f) * activeW;
+                targetShiftX = Clamp((forwardDx / Math.Max(1f, distNeck)) * 3.5f, -3.5f, 3.5f) * activeW;
+                targetShiftY = Clamp((rawDy / Math.Max(1f, distNeck)) * 3.5f, -3.5f, 3.5f) * activeW;
+                targetEarSwivel = (rawDy < -20f * sScale) ? (2.4f * activeW) : 0f;
+                targetGazeX = Clamp(localDx / (140f * sScale), -1f, 1f) * activeW;
+                targetGazeY = Clamp(rawDy / (140f * sScale), -1f, 1f) * activeW;
+            }
+
+            float kHead = 1f - (float)Math.Exp(-10.0 * dt);
+            float kGaze = 1f - (float)Math.Exp(-14.0 * dt);
+            headTrackWeight += (desiredTrackW - headTrackWeight) * kHead;
+            headAngleDeg += (targetHeadAngle - headAngleDeg) * kHead;
+            headShiftX += (targetShiftX - headShiftX) * kHead;
+            headShiftY += (targetShiftY - headShiftY) * kHead;
+            earSwivelOffset += (targetEarSwivel - earSwivelOffset) * kHead;
+            gazeX += (targetGazeX - gazeX) * kGaze;
+            gazeY += (targetGazeY - gazeY) * kGaze;
+
+            // Tail balance counters horizontal motion
+            float targetTailBal = Clamp(-vx * 0.04f, -12f, 12f);
+            tailBalanceOffset += (targetTailBal - tailBalanceOffset) * Math.Min(1f, dt * 6f);
 
             // Squash & stretch elastic recovery
             squashX += (1f - squashX) * Math.Min(1f, dt * 12f);
@@ -4844,9 +4902,20 @@ namespace MarmaladeDesktopCat
 
         private void DrawCatHead(float hx, float hy, bool lookingDown, bool excited, bool closedEyes, bool sleepyEyes, bool earsPinned)
         {
-            float earBack = earsPinned ? -5f : (gazeX * 1.6f);
+            float earBack = earsPinned ? -5f : (gazeX * 1.6f + earSwivelOffset);
             float rareTwitch = ((int)(animTime * 0.7f) % 9 == 0 && (animTime * 4f) % 1f < 0.25f) ? 2.8f : 0f;
             float earTilt = gazeY * 1.5f;
+
+            GraphicsState headState = g.Save();
+            if (state != CatState.Climb && state != CatState.BellyRoll && headTrackWeight > 0.01f)
+            {
+                float neckX = hx - 4f;
+                float neckY = hy + 9f;
+                g.TranslateTransform(headShiftX, headShiftY);
+                g.TranslateTransform(neckX, neckY);
+                g.RotateTransform(headAngleDeg);
+                g.TranslateTransform(-neckX, -neckY);
+            }
 
             using (SolidBrush fur = new SolidBrush(cFur))
             using (SolidBrush cream = new SolidBrush(cCream))
@@ -4952,6 +5021,7 @@ namespace MarmaladeDesktopCat
                     g.DrawLine(wFg, hx + 11, hy + 4.5f, hx + 21, hy + 5.5f);
                 }
             }
+            g.Restore(headState);
         }
 
         private void DrawLeg(float x, float yTop, float dxFoot, float yFoot, bool back)
