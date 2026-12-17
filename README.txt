@@ -16,33 +16,40 @@ QUICK START
 
 WHAT MARMALADE DOES
 -------------------
-* Treats your PC as home and open non-maximized windows as "rooms":
-  - Walks, sits, loafs, stretches, grooms, and naps curled up on the taskbar or window tops.
-  - Climbs vertically up/down left and right window edges.
-  - Rides along if you drag a window; gets startled and lands on its feet if you shake
-    or close the window!
-  - Walks THROUGH window borders and screen edges (visually clipped behind the edge),
-    hides briefly inside, then peeks out from a different window or edge.
-* Real cat mischief (safe & undoable!):
-  - Scratches window/screen edges, leaving temporary fading claw marks.
-  - Leaves soft fading paw prints while trotting/running.
-  - Walks to the bottom-right Windows 11 notification bell area and boops it
-    (triggers Win+N occasionally when Mischief Mode is ON, with a long cooldown).
-  - Spawns and slowly knocks a tiny cartoon coffee mug off window corners!
-  - Walks over to real desktop icons and bats them playfully (gently nudges them when
-    Mischief Mode is ON; click "Tidy Up Nudged Icons" in the tray menu anytime to put
-    them right back! Note: if Windows "Auto arrange icons" is ON, Windows snaps them back).
+* Treats Desktop Home as home (~75-80% of the time) and open windows as "rooms":
+  - Walks, sits, loafs, stretches, belly-rolls, grooms, and naps across 4 cozy sleep poses
+    (curled cinnamon roll, loaf nap, chin-down flat, and belly stretch) with subtle breathing,
+    ear twitches, and dream paw flicks.
+  - Real feline physics: true 3-phase parabolic jumps (crouch, gravity arc, landing balance)
+    and dedicated vertical paw-over-paw climbing + top-corner mantle onto small restored
+    floating windows (never maximized, snapped full-height, or off-screen windows).
+  - True per-window room ownership & Z-order occlusion: switching apps naturally occludes
+    Marmalade behind foreground windows (with automatic click-through), and minimizing a
+    room window makes Marmalade vanish with it (waking inside if restored soon, or slipping
+    back to Desktop Home).
+  - Enters open windows from any unoccluded edge (left, right, top, or bottom) using crisp
+    border clipping, visits briefly, then slips back to Desktop Home.
+* Real cat mischief & desktop icon play (safe & undoable!):
+  - Treats real desktop icons as stepping-stone platforms to hop across, sit on, or bat
+    (nudging gently when Mischief Mode is ON; click "Tidy Up Nudged Icons" anytime).
+  - Leaves soft fading paw prints & temporary fading claw marks (occluded per room).
+  - Occasionally taps the bottom-right Windows notification bell area (Win+N on a long
+    cooldown when Mischief Mode is ON).
+  - Rarely spawns and knocks a tiny cartoon coffee mug off a small window corner!
 * Always interactive with your mouse:
-  - Elusive Mode (ON by default): fast mouse sweeps startle it into darting away or
-    diving into another window room so it is hard to catch!
-  - Move your mouse slowly over it (or quick left-click) to pet it for hearts & purrs.
-  - Grab & drag it by the scruff, then drop it onto any open window or the taskbar.
-  - Periodic playful cursor stalking/wiggling/chasing.
+  - Continuous cursor awareness: eyes, pupils, and ears track your cursor smoothly!
+  - Stalks, wiggles, pounces with real jumps, bats upward at hovering cursors, and hops/climbs
+    upward to pursue elevated cursors.
+  - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
+    without running away from normal playful cursor movement.
+  - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
+    or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
   - Call Marmalade Here / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
   - Toggles: Mischief Mode, Elusive Mode, Meow & Purr Sounds (synthesized in RAM, OFF by
     default), Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
-    Tidy Up Nudged Icons, Exit.
+    Tidy Up Nudged Icons, Debug / Behavior Info, Exit.
 
 UNINSTALL
 ---------

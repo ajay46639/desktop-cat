@@ -75,6 +75,9 @@ namespace MarmaladeDesktopCat
         public const ushort VK_LWIN = 0x5B;
         public const ushort VK_N = 0x4E;
 
+        public const uint GW_HWNDNEXT = 2;
+        public const uint GW_HWNDPREV = 3;
+
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
@@ -176,6 +179,12 @@ namespace MarmaladeDesktopCat
         public static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
         public static extern int GetWindowTextLength(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -183,6 +192,12 @@ namespace MarmaladeDesktopCat
 
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        public static extern bool DestroyIcon(IntPtr hIcon);
 
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -329,11 +344,12 @@ namespace MarmaladeDesktopCat
                    cls == "TopLevelWindowForOverflowXamlIsland";
         }
 
-        public static List<WindowRoom> GetRoomWindows(IntPtr ignore1, IntPtr ignore2)
+        public static List<WindowRoom> GetRoomWindows(IntPtr ignore1, IntPtr ignore2, float scale, out List<WindowRoom> allVisibleWindows)
         {
-            List<WindowRoom> list = new List<WindowRoom>();
-            Rectangle primary = Screen.PrimaryScreen.Bounds;
+            List<WindowRoom> all = new List<WindowRoom>();
+            List<WindowRoom> rooms = new List<WindowRoom>();
             int myPid = Process.GetCurrentProcess().Id;
+            int zOrder = 0;
 
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
@@ -354,19 +370,87 @@ namespace MarmaladeDesktopCat
 
                 RECT r;
                 if (!GetWindowBounds(hWnd, out r)) return true;
+                if (r.Width < 80 || r.Height < 60) return true;
 
-                if (r.Width < 160 || r.Height < 100) return true;
+                Rectangle rect = r.ToRectangle();
+                Rectangle monWa = Screen.FromRectangle(rect).WorkingArea;
+                if (!rect.IntersectsWith(monWa)) return true;
 
-                // Skip full-screen or maximized desktop covers as stand-on ledges,
-                // because the screen edges already serve as edges for those.
-                bool coversScreen = (r.Width >= primary.Width - 16 && r.Height >= primary.Height - 70);
-                if (coversScreen) return true;
-
-                list.Add(new WindowRoom(hWnd, r.ToRectangle()));
+                WindowRoom wr = new WindowRoom(hWnd, rect, zOrder++, monWa);
+                bool smallSize = !IsZoomed(hWnd) &&
+                                 rect.Width >= 180 && rect.Width <= (int)(monWa.Width * 0.82f) &&
+                                 rect.Height >= 140 && rect.Height <= (int)(monWa.Height * 0.85f);
+                wr.IsSmallRoom = smallSize;
+                wr.IsLargeAppWindow = !smallSize;
+                wr.HasHeadroom = (rect.Top - monWa.Top) >= (int)(68f * scale);
+                all.Add(wr);
                 return true;
             }, IntPtr.Zero);
 
-            return list;
+            for (int i = 0; i < all.Count; i++)
+            {
+                WindowRoom wr = all[i];
+                if (wr.Rect.Width < 180 || wr.Rect.Height < 140) continue;
+
+                wr.TopUnoccluded = ComputeEdgeVisibleFraction(all, i, 0) >= 0.60f;
+                wr.BottomUnoccluded = ComputeEdgeVisibleFraction(all, i, 1) >= 0.60f;
+                wr.LeftUnoccluded = ComputeEdgeVisibleFraction(all, i, 2) >= 0.60f;
+                wr.RightUnoccluded = ComputeEdgeVisibleFraction(all, i, 3) >= 0.60f;
+                rooms.Add(wr);
+            }
+
+            allVisibleWindows = all;
+            return rooms;
+        }
+
+        private static float ComputeEdgeVisibleFraction(List<WindowRoom> all, int roomIdx, int edgeKind)
+        {
+            WindowRoom target = all[roomIdx];
+            Rectangle r = target.Rect;
+            Rectangle monWa = target.MonitorWorkArea;
+            const int samples = 20;
+            int visible = 0;
+
+            for (int s = 0; s < samples; s++)
+            {
+                float t = (s + 0.5f) / samples;
+                int px, py;
+                if (edgeKind == 0) // Top
+                {
+                    px = r.Left + 8 + (int)((r.Width - 16) * t);
+                    py = r.Top + 3;
+                }
+                else if (edgeKind == 1) // Bottom
+                {
+                    px = r.Left + 8 + (int)((r.Width - 16) * t);
+                    py = r.Bottom - 3;
+                }
+                else if (edgeKind == 2) // Left
+                {
+                    px = r.Left + 3;
+                    py = r.Top + 8 + (int)((r.Height - 16) * t);
+                }
+                else // Right
+                {
+                    px = r.Right - 3;
+                    py = r.Top + 8 + (int)((r.Height - 16) * t);
+                }
+
+                if (!monWa.Contains(px, py)) continue;
+
+                bool covered = false;
+                for (int j = 0; j < roomIdx; j++)
+                {
+                    if (all[j].Rect.Contains(px, py))
+                    {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (!covered) visible++;
+            }
+
+            return (float)visible / samples;
         }
 
         public static bool GetNotificationBellArea(out Rectangle bellRect)
@@ -442,10 +526,27 @@ namespace MarmaladeDesktopCat
     {
         public IntPtr Hwnd;
         public Rectangle Rect;
-        public WindowRoom(IntPtr hwnd, Rectangle rect)
+        public int ZOrder;
+        public Rectangle MonitorWorkArea;
+        public bool IsSmallRoom;
+        public bool IsLargeAppWindow;
+        public bool HasHeadroom;
+        public bool TopUnoccluded;
+        public bool BottomUnoccluded;
+        public bool LeftUnoccluded;
+        public bool RightUnoccluded;
+
+        public WindowRoom(IntPtr hwnd, Rectangle rect, int zOrder, Rectangle monitorWorkArea)
         {
             Hwnd = hwnd;
             Rect = rect;
+            ZOrder = zOrder;
+            MonitorWorkArea = monitorWorkArea;
+        }
+
+        public bool IsClimbable
+        {
+            get { return IsSmallRoom && HasHeadroom && TopUnoccluded; }
         }
     }
 
@@ -621,6 +722,8 @@ namespace MarmaladeDesktopCat
         public bool SoundEnabled = false;
         public bool PauseInFullscreen = true;
         public bool StartWithWindows = true;
+        public bool DebugInfo = false;
+        public int MoodPreset = 0; // 0 = Natural, 1 = Sleepy, 2 = Playful
         public float Scale = 1.0f;
 
         private readonly string configPath;
@@ -652,6 +755,12 @@ namespace MarmaladeDesktopCat
                         else if (key == "sound") SoundEnabled = ParseBool(val, SoundEnabled);
                         else if (key == "pausefullscreen") PauseInFullscreen = ParseBool(val, PauseInFullscreen);
                         else if (key == "startup") StartWithWindows = ParseBool(val, StartWithWindows);
+                        else if (key == "debug") DebugInfo = ParseBool(val, DebugInfo);
+                        else if (key == "mood")
+                        {
+                            int m;
+                            if (int.TryParse(val, out m) && m >= 0 && m <= 2) MoodPreset = m;
+                        }
                         else if (key == "scale")
                         {
                             float s;
@@ -684,6 +793,8 @@ namespace MarmaladeDesktopCat
                 sb.AppendLine("sound=" + (SoundEnabled ? "1" : "0"));
                 sb.AppendLine("pausefullscreen=" + (PauseInFullscreen ? "1" : "0"));
                 sb.AppendLine("startup=" + (StartWithWindows ? "1" : "0"));
+                sb.AppendLine("debug=" + (DebugInfo ? "1" : "0"));
+                sb.AppendLine("mood=" + MoodPreset.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("scale=" + Scale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
                 File.WriteAllText(configPath, sb.ToString());
             }
@@ -846,11 +957,13 @@ namespace MarmaladeDesktopCat
         public float X, Y, Life, MaxLife;
         public bool Vertical;
         public int Side; // -1 left, +1 right
+        public IntPtr RoomHwnd;
     }
 
     internal class PawPrint
     {
         public float X, Y, Angle, Life, MaxLife;
+        public IntPtr RoomHwnd;
     }
 
     internal class YarnBall
@@ -872,11 +985,77 @@ namespace MarmaladeDesktopCat
         public float X, Y, Vx, Vy, Angle, VAngle;
         public bool Falling;
         public float FloorY;
+        public IntPtr RoomHwnd;
+    }
+
+    internal static class OcclusionUtil
+    {
+        public static int FindWindowZOrder(List<WindowRoom> allWindows, IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || allWindows == null) return int.MaxValue;
+            for (int i = 0; i < allWindows.Count; i++)
+            {
+                if (allWindows[i].Hwnd == hwnd) return allWindows[i].ZOrder;
+            }
+            return -1;
+        }
+
+        public static bool IsPointOccluded(List<WindowRoom> allWindows, IntPtr roomHwnd, int px, int py, Rectangle primaryWa, bool allowTaskbarStrip)
+        {
+            if (allWindows == null || allWindows.Count == 0) return false;
+            int ownerZ = (roomHwnd == IntPtr.Zero) ? int.MaxValue : FindWindowZOrder(allWindows, roomHwnd);
+            if (ownerZ < 0) return true; // Room not visible/minimized/closed
+
+            for (int i = 0; i < allWindows.Count; i++)
+            {
+                WindowRoom w = allWindows[i];
+                if (w.ZOrder >= ownerZ) break;
+                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && py >= primaryWa.Bottom - 44 && w.Rect.Bottom <= primaryWa.Bottom + 4)
+                    continue;
+                if (w.Rect.Contains(px, py)) return true;
+            }
+            return false;
+        }
+
+        public static void ApplyOcclusionClip(Graphics g, int offsetX, int offsetY, int width, int height,
+            List<WindowRoom> allWindows, IntPtr roomHwnd, Rectangle primaryWa, bool allowTaskbarStrip)
+        {
+            g.SetClip(new Rectangle(0, 0, width, height));
+            if (allWindows == null || allWindows.Count == 0) return;
+
+            int ownerZ = (roomHwnd == IntPtr.Zero) ? int.MaxValue : FindWindowZOrder(allWindows, roomHwnd);
+            if (ownerZ < 0)
+            {
+                g.SetClip(Rectangle.Empty);
+                return;
+            }
+
+            Rectangle worldBox = new Rectangle(offsetX, offsetY, width, height);
+            for (int i = 0; i < allWindows.Count; i++)
+            {
+                WindowRoom w = allWindows[i];
+                if (w.ZOrder >= ownerZ) break;
+                if (!w.Rect.IntersectsWith(worldBox)) continue;
+
+                Rectangle r = w.Rect;
+                if (roomHwnd == IntPtr.Zero && allowTaskbarStrip && r.Bottom <= primaryWa.Bottom + 4)
+                {
+                    // Preserve the taskbar top floor strip for Desktop Home unless covered by fullscreen/borderless app
+                    int clippedBottom = Math.Min(r.Bottom, primaryWa.Bottom - 46);
+                    if (clippedBottom <= r.Top) continue;
+                    r = new Rectangle(r.Left, r.Top, r.Width, clippedBottom - r.Top);
+                }
+
+                Rectangle local = new Rectangle(r.Left - offsetX, r.Top - offsetY, r.Width, r.Height);
+                g.ExcludeClip(local);
+            }
+        }
     }
 
     internal class FxOverlay : Form
     {
         private readonly Rectangle screenBounds;
+        private readonly Random fxRng = new Random();
         private Bitmap canvas;
         private Graphics g;
         private Rectangle prevDirty = Rectangle.Empty;
@@ -891,6 +1070,8 @@ namespace MarmaladeDesktopCat
         public readonly CoffeeMug Mug = new CoffeeMug();
         public bool LaserActive;
         public float LaserX, LaserY;
+        public bool DebugVisible;
+        public string DebugText = "";
 
         public FxOverlay()
         {
@@ -928,7 +1109,7 @@ namespace MarmaladeDesktopCat
             get
             {
                 return Particles.Count > 0 || Scratches.Count > 0 || PawPrints.Count > 0 ||
-                       Yarn.Active || Fish.Active || Mug.Active || LaserActive;
+                       Yarn.Active || Fish.Active || Mug.Active || LaserActive || DebugVisible;
             }
         }
 
@@ -943,20 +1124,20 @@ namespace MarmaladeDesktopCat
             Particles.Add(p);
         }
 
-        public void AddScratch(float x, float y, bool vertical, int side)
+        public void AddScratch(float x, float y, bool vertical, int side, IntPtr roomHwnd)
         {
             if (Scratches.Count > 10) Scratches.RemoveAt(0);
             ScratchMark s = new ScratchMark();
-            s.X = x; s.Y = y; s.Vertical = vertical; s.Side = side;
+            s.X = x; s.Y = y; s.Vertical = vertical; s.Side = side; s.RoomHwnd = roomHwnd;
             s.Life = 7.5f; s.MaxLife = 7.5f;
             Scratches.Add(s);
         }
 
-        public void AddPawPrint(float x, float y, float angle)
+        public void AddPawPrint(float x, float y, float angle, IntPtr roomHwnd)
         {
             if (PawPrints.Count > 14) PawPrints.RemoveAt(0);
             PawPrint p = new PawPrint();
-            p.X = x; p.Y = y; p.Angle = angle;
+            p.X = x; p.Y = y; p.Angle = angle; p.RoomHwnd = roomHwnd;
             p.Life = 4.2f; p.MaxLife = 4.2f;
             PawPrints.Add(p);
         }
@@ -1001,6 +1182,7 @@ namespace MarmaladeDesktopCat
                 float bestGround = floorY - 14f;
                 for (int i = 0; i < rooms.Count; i++)
                 {
+                    if (!rooms[i].IsClimbable) continue;
                     Rectangle r = rooms[i].Rect;
                     if (Yarn.X >= r.Left && Yarn.X <= r.Right && Yarn.Y <= r.Top + 12 && Yarn.Y + Yarn.Vy * dt >= r.Top - 20 && r.Top - 14f < bestGround)
                     {
@@ -1039,24 +1221,23 @@ namespace MarmaladeDesktopCat
                 {
                     Mug.Active = false;
                     // Shatter into cute harmless cartoon shards + coffee droplets
-                    Random rnd = new Random();
                     for (int i = 0; i < 6; i++)
                     {
-                        float vx = (float)(rnd.NextDouble() * 180 - 90);
-                        float vy = (float)(-rnd.NextDouble() * 180 - 60);
+                        float vx = (float)(fxRng.NextDouble() * 180 - 90);
+                        float vy = (float)(-fxRng.NextDouble() * 180 - 60);
                         AddParticle(ParticleKind.Shard, Mug.X, Mug.FloorY - 12f, vx, vy, 0.95f, 6f, Color.FromArgb(245, 240, 232));
                     }
                     for (int i = 0; i < 5; i++)
                     {
-                        float vx = (float)(rnd.NextDouble() * 150 - 75);
-                        float vy = (float)(-rnd.NextDouble() * 130 - 30);
+                        float vx = (float)(fxRng.NextDouble() * 150 - 75);
+                        float vy = (float)(-fxRng.NextDouble() * 130 - 30);
                         AddParticle(ParticleKind.Splash, Mug.X, Mug.FloorY - 12f, vx, vy, 0.7f, 4.5f, Color.FromArgb(130, 82, 48));
                     }
                 }
             }
         }
 
-        public void RenderIfNeeded()
+        public void RenderIfNeeded(List<WindowRoom> allWindows, Rectangle primaryWa)
         {
             frameTick++;
             bool empty = !HasAnyFx;
@@ -1096,13 +1277,15 @@ namespace MarmaladeDesktopCat
             int ox = screenBounds.Left;
             int oy = screenBounds.Top;
 
-            // Paw prints
+            // Paw prints (occluded per room)
             for (int i = 0; i < PawPrints.Count; i++)
             {
                 PawPrint p = PawPrints[i];
                 float a = Math.Max(0, Math.Min(1, p.Life / p.MaxLife));
                 int alpha = (int)(a * 115);
                 if (alpha <= 2) continue;
+                if (OcclusionUtil.IsPointOccluded(allWindows, p.RoomHwnd, (int)p.X, (int)p.Y, primaryWa, p.Y >= primaryWa.Bottom - 20))
+                    continue;
                 float lx = p.X - ox, ly = p.Y - oy;
                 dirty = Union(dirty, new Rectangle((int)lx - 14, (int)ly - 14, 28, 28));
                 GraphicsState st = g.Save();
@@ -1118,13 +1301,15 @@ namespace MarmaladeDesktopCat
                 g.Restore(st);
             }
 
-            // Scratch marks
+            // Scratch marks (occluded per room)
             for (int i = 0; i < Scratches.Count; i++)
             {
                 ScratchMark s = Scratches[i];
                 float a = Math.Max(0, Math.Min(1, s.Life / 2.2f));
                 int alpha = (int)(a * 215);
                 if (alpha <= 2) continue;
+                if (OcclusionUtil.IsPointOccluded(allWindows, s.RoomHwnd, (int)s.X, (int)s.Y, primaryWa, s.Y >= primaryWa.Bottom - 20))
+                    continue;
                 float lx = s.X - ox, ly = s.Y - oy;
                 dirty = Union(dirty, new Rectangle((int)lx - 32, (int)ly - 32, 64, 64));
                 using (Pen dark = new Pen(Color.FromArgb(alpha / 2, 40, 20, 12), 4.0f))
@@ -1145,26 +1330,30 @@ namespace MarmaladeDesktopCat
                 }
             }
 
-            // Coffee mug
+            // Coffee mug (occluded per room when resting on window)
             if (Mug.Active)
             {
-                float lx = Mug.X - ox, ly = Mug.Y - oy;
-                dirty = Union(dirty, new Rectangle((int)lx - 28, (int)ly - 28, 56, 56));
-                GraphicsState st = g.Save();
-                g.TranslateTransform(lx, ly);
-                g.RotateTransform(Mug.Angle);
-                using (Pen outline = new Pen(Color.FromArgb(74, 38, 20), 2f))
-                using (SolidBrush body = new SolidBrush(Color.FromArgb(250, 244, 234)))
-                using (SolidBrush coffee = new SolidBrush(Color.FromArgb(110, 62, 32)))
+                bool occluded = !Mug.Falling && OcclusionUtil.IsPointOccluded(allWindows, Mug.RoomHwnd, (int)Mug.X, (int)Mug.Y, primaryWa, false);
+                if (!occluded)
                 {
-                    g.DrawArc(outline, 6, -7, 10, 12, -90, 180);
-                    g.FillRectangle(body, -10, -10, 20, 20);
-                    g.DrawRectangle(outline, -10, -10, 20, 20);
-                    g.FillEllipse(coffee, -9, -12, 18, 5);
-                    using (SolidBrush band = new SolidBrush(Color.FromArgb(236, 120, 56)))
-                        g.FillRectangle(band, -9, -2, 18, 5);
+                    float lx = Mug.X - ox, ly = Mug.Y - oy;
+                    dirty = Union(dirty, new Rectangle((int)lx - 28, (int)ly - 28, 56, 56));
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(lx, ly);
+                    g.RotateTransform(Mug.Angle);
+                    using (Pen outline = new Pen(Color.FromArgb(74, 38, 20), 2f))
+                    using (SolidBrush body = new SolidBrush(Color.FromArgb(250, 244, 234)))
+                    using (SolidBrush coffee = new SolidBrush(Color.FromArgb(110, 62, 32)))
+                    {
+                        g.DrawArc(outline, 6, -7, 10, 12, -90, 180);
+                        g.FillRectangle(body, -10, -10, 20, 20);
+                        g.DrawRectangle(outline, -10, -10, 20, 20);
+                        g.FillEllipse(coffee, -9, -12, 18, 5);
+                        using (SolidBrush band = new SolidBrush(Color.FromArgb(236, 120, 56)))
+                            g.FillRectangle(band, -9, -2, 18, 5);
+                    }
+                    g.Restore(st);
                 }
-                g.Restore(st);
             }
 
             // Yarn ball
@@ -1288,6 +1477,26 @@ namespace MarmaladeDesktopCat
                 }
             }
 
+            if (DebugVisible && !string.IsNullOrEmpty(DebugText))
+            {
+                using (Font df = new Font("Consolas", 9f, FontStyle.Regular))
+                {
+                    SizeF sz = g.MeasureString(DebugText, df);
+                    int bw = (int)Math.Ceiling(sz.Width) + 16;
+                    int bh = (int)Math.Ceiling(sz.Height) + 10;
+                    Rectangle box = new Rectangle(12, 12, bw, bh);
+                    dirty = Union(dirty, new Rectangle(box.X - 2, box.Y - 2, box.Width + 4, box.Height + 4));
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(185, 22, 18, 16)))
+                    using (Pen bd = new Pen(Color.FromArgb(210, 245, 148, 52), 1.2f))
+                    using (SolidBrush fg = new SolidBrush(Color.FromArgb(245, 255, 244, 228)))
+                    {
+                        g.FillRectangle(bg, box);
+                        g.DrawRectangle(bd, box);
+                        g.DrawString(DebugText, df, fg, box.X + 8, box.Y + 5);
+                    }
+                }
+            }
+
             if (!dirty.IsEmpty)
             {
                 dirty.Intersect(new Rectangle(0, 0, screenBounds.Width, screenBounds.Height));
@@ -1365,6 +1574,7 @@ namespace MarmaladeDesktopCat
         Sleep,
         Groom,
         Stretch,
+        BellyRoll,
         Climb,
         Scratch,
         Jump,
@@ -1374,6 +1584,7 @@ namespace MarmaladeDesktopCat
         Hidden,
         Peek,
         ChaseMouse,
+        SwatCursor,
         BatIcon,
         PressBell,
         PushMug,
@@ -1381,6 +1592,45 @@ namespace MarmaladeDesktopCat
         ChaseLaser,
         EatTreat,
         Startled
+    }
+
+    internal enum SleepPose
+    {
+        CinnamonRoll,
+        LoafNap,
+        ChinDownFlat,
+        BellyStretch
+    }
+
+    internal enum CatAction
+    {
+        Patrol,
+        Loaf,
+        SitWatch,
+        Sleep,
+        Groom,
+        Stretch,
+        BellyRoll,
+        CursorFollow,
+        StalkPounce,
+        SwatCursor,
+        HopIcons,
+        BatIcon,
+        Scratch,
+        PressBell,
+        PushMug,
+        VisitWindow,
+        ClimbWindow,
+        Zoomies
+    }
+
+    internal enum ApproachGoal
+    {
+        None,
+        ClimbWindowSide,
+        EnterWindowEdge,
+        BatIconTarget,
+        HopToTarget
     }
 
     internal class CatForm : Form
@@ -1397,13 +1647,18 @@ namespace MarmaladeDesktopCat
         private readonly System.Windows.Forms.Timer tickTimer = new System.Windows.Forms.Timer();
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
-        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miStartup, miSmall, miMed, miBig, miTidy;
+        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miStartup, miSmall, miMed, miBig, miTidy, miDebug;
+        private ToolStripMenuItem miMoodNatural, miMoodSleepy, miMoodPlayful;
 
         private List<WindowRoom> rooms = new List<WindowRoom>();
+        private List<WindowRoom> allVisibleWindows = new List<WindowRoom>();
+        private List<DesktopIconInfo> cachedIcons = new List<DesktopIconInfo>();
         private float roomScanTimer = 0f;
+        private float iconScanTimer = 0f;
         private float topmostTimer = 0f;
         private float fullscreenTimer = 0f;
         private bool isPausedFullscreen = false;
+        private bool isClickThrough = false;
 
         // Cat physics & world
         private float catX, catY;      // bottom-center feet coordinate on screen
@@ -1412,28 +1667,81 @@ namespace MarmaladeDesktopCat
         private CatState state = CatState.Walk;
         private float stateTimer = 3.0f;
         private float animTime = 0f;
+        private float worldTime = 0f;
         private float walkDist = 0f;
         private float energy = 85f;
         private float mood = 80f;
 
-        // Riding an open window ("room roof")
+        // Internal feline drives (0..100)
+        private float sleepiness = 28f;
+        private float curiosity = 56f;
+        private float playfulness = 52f;
+        private float mischiefDrive = 14f;
+
+        // Utility AI cooldowns & history
+        private readonly Dictionary<CatAction, float> actionCooldowns = new Dictionary<CatAction, float>();
+        private readonly List<CatAction> recentActions = new List<CatAction>();
+        private CatAction lastChosenAction = CatAction.Patrol;
+
+        // Per-window room ownership & minimize tracking
+        private IntPtr currentRoomHwnd = IntPtr.Zero; // IntPtr.Zero = Desktop Home
         private IntPtr ridingHwnd = IntPtr.Zero;
         private Rectangle ridingRect = Rectangle.Empty;
-        private float targetX, targetY;
-        private float climbEdgeX, climbTargetY;
-        private int climbSide = -1; // -1 on left side of window, +1 on right side
+        private bool roomHidden = false;
+        private float roomHiddenTimer = 0f;
+        private float roomHiddenExpire = 34f;
+        private float roomVisitTimer = 0f;
+        private IntPtr prevForegroundHwnd = IntPtr.Zero;
+        private float puffHopCooldown = 0f;
+        private bool isPerchedOnIcon = false;
 
-        // Room-edge clip illusion (entering / peeking)
+        // Approach / pathing state (no teleporting or levitation)
+        private ApproachGoal approachGoal = ApproachGoal.None;
+        private IntPtr approachHwnd = IntPtr.Zero;
+        private int approachSide = -1; // -1 left, +1 right, 0 top, 2 bottom
+        private float hopGoalX = 0f, hopGoalY = 0f;
+        private float targetX = 0f;
+        private float climbEdgeX = 0f, climbTargetY = 0f;
+        private int climbSide = -1; // -1 on left side of window, +1 on right side
+        private int climbSubPhase = 0; // 0: climbing up, 1: top mantle, 2: climbing down
+        private float climbCycle = 0f;
+        private float climbMantleT = 0f;
+        private float climbParticleAccum = 0f;
+
+        // Room-edge clip illusion (entering / peeking from all 4 edges)
         private bool clipActive = false;
-        private int clipSide = 0; // 1: hide X > clipEdge, 2: hide X < clipEdge, 3: hide Y > clipEdge
+        private int clipSide = 0; // 1: hide X>edge, 2: hide X<edge, 3: hide Y>edge, 4: hide Y<edge
         private float clipEdge = 0f;
         private int peekPhase = 0;
         private IntPtr portalHwnd = IntPtr.Zero;
+        private int portalEdgeKind = 0; // 0:Left, 1:Right, 2:Top, 3:Bottom
+        private bool exitToHomePending = false;
 
-        // Jump / pounce / special state memory
+        // 3-phase Ballistic Jump state
+        private int jumpPhase = 0; // 0: crouch anticipation, 1: parabolic flight, 2: landing recovery
+        private float jumpPhaseTimer = 0f;
         private float jumpStartX, jumpStartY, jumpEndX, jumpEndY, jumpT, jumpDur;
         private bool jumpToWindow = false;
+        private bool jumpToClimb = false;
+        private int jumpClimbSide = -1;
         private IntPtr jumpTargetHwnd = IntPtr.Zero;
+        private CatState afterJumpState = CatState.Sit;
+
+        // Sleep, gaze, tail balance & cursor interaction
+        private SleepPose sleepPose = SleepPose.CinnamonRoll;
+        private float sleepPoseShiftTimer = 95f;
+        private float sleepPeekTimer = 0f;
+        private float gazeX = 0f, gazeY = 0f;
+        private float tailBalanceOffset = 0f;
+        private float slowBlinkTimer = 0f;
+        private float cursorFollowTimer = 0f;
+        private bool isCursorFollowing = false;
+        private float cursorNoticeCooldown = 0f;
+        private float cursorStillTimer = 0f;
+        private int grabAttemptCount = 0;
+        private float grabAttemptResetTimer = 0f;
+
+        // Special state memory
         private bool chaseWiggling = false;
         private float pawCooldown = 0f;
         private DesktopIconInfo targetIcon = null;
@@ -1445,8 +1753,7 @@ namespace MarmaladeDesktopCat
         private float happyBlinkTimer = 0f;
         private float scratchFxTimer = 0f;
         private float pawPrintTimer = 0f;
-        private float mischiefCooldown = 28f;
-        private float bellOsCooldown = 160f;
+        private float bellOsCooldown = 180f;
         private float laserTimer = 0f;
         private float laserTargetX, laserTargetY;
         private bool sleepyMode = false;
@@ -1464,7 +1771,7 @@ namespace MarmaladeDesktopCat
         private float dragOffX, dragOffY;
         private DateTime lastTick = DateTime.UtcNow;
 
-        // Cached brushes & pens for crisp, zero-leak rendering
+        // Palette
         private readonly Color cFur = Color.FromArgb(245, 148, 52);
         private readonly Color cFurDark = Color.FromArgb(228, 122, 34);
         private readonly Color cStripe = Color.FromArgb(192, 82, 24);
@@ -1477,6 +1784,7 @@ namespace MarmaladeDesktopCat
         {
             settings.Load();
             ApplyCanvasScale(settings.Scale);
+            fx.DebugVisible = settings.DebugInfo;
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -1489,18 +1797,21 @@ namespace MarmaladeDesktopCat
             Bounds = new Rectangle((int)catX - canvasSize / 2, (int)catY - canvasSize, canvasSize, canvasSize);
 
             SetupTray();
+            InitCooldowns();
 
             MouseDown += OnCatMouseDown;
             MouseMove += OnCatMouseMove;
             MouseUp += OnCatMouseUp;
 
-            rooms = NativeMethods.GetRoomWindows(Handle, fx.Handle);
+            rooms = NativeMethods.GetRoomWindows(Handle, fx.Handle, settings.Scale, out allVisibleWindows);
+            cachedIcons = iconHelper.GetIcons();
+            prevForegroundHwnd = NativeMethods.GetForegroundWindow();
+
             fx.Show();
             Show();
 
-            // Gentle welcome arrival
             fx.AddParticle(ParticleKind.Heart, catX + 18, catY - 58 * settings.Scale, 12, -32, 1.3f, 12, Color.FromArgb(255, 106, 134));
-            SwitchState(CatState.Walk, 4.0f);
+            SwitchState(CatState.Walk, 6.0f);
             PickWalkTargetOnCurrentSurface();
 
             lastTick = DateTime.UtcNow;
@@ -1509,6 +1820,20 @@ namespace MarmaladeDesktopCat
             tickTimer.Start();
 
             RenderCat();
+        }
+
+        private void InitCooldowns()
+        {
+            actionCooldowns[CatAction.Scratch] = (float)rng.Next(60, 140);
+            actionCooldowns[CatAction.PushMug] = (float)rng.Next(140, 260);
+            actionCooldowns[CatAction.PressBell] = (float)rng.Next(160, 320);
+            actionCooldowns[CatAction.BatIcon] = (float)rng.Next(45, 120);
+            actionCooldowns[CatAction.Zoomies] = (float)rng.Next(90, 220);
+            actionCooldowns[CatAction.VisitWindow] = (float)rng.Next(40, 110);
+            actionCooldowns[CatAction.ClimbWindow] = (float)rng.Next(35, 90);
+            actionCooldowns[CatAction.Groom] = 30f;
+            actionCooldowns[CatAction.Stretch] = 35f;
+            actionCooldowns[CatAction.BellyRoll] = 50f;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1522,6 +1847,20 @@ namespace MarmaladeDesktopCat
                               NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
                 return cp;
             }
+        }
+
+        private void SetClickThrough(bool enable)
+        {
+            if (isClickThrough == enable) return;
+            isClickThrough = enable;
+            try
+            {
+                int ex = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+                if (enable) ex |= NativeMethods.WS_EX_TRANSPARENT;
+                else ex &= ~NativeMethods.WS_EX_TRANSPARENT;
+                NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, ex);
+            }
+            catch { }
         }
 
         private void ApplyCanvasScale(float s)
@@ -1566,8 +1905,16 @@ namespace MarmaladeDesktopCat
                     gr.FillEllipse(eye, 19f, 14, 3.6f, 4.6f);
                     gr.FillPolygon(pink, new PointF[] { new PointF(14, 19), new PointF(18, 19), new PointF(16, 22) });
                 }
-                IntPtr hIcon = bmp.GetHicon();
-                return (Icon)Icon.FromHandle(hIcon).Clone();
+                IntPtr hIcon = IntPtr.Zero;
+                try
+                {
+                    hIcon = bmp.GetHicon();
+                    return (Icon)Icon.FromHandle(hIcon).Clone();
+                }
+                finally
+                {
+                    if (hIcon != IntPtr.Zero) NativeMethods.DestroyIcon(hIcon);
+                }
             }
         }
 
@@ -1588,7 +1935,7 @@ namespace MarmaladeDesktopCat
             miMischief.Click += delegate { settings.MischiefMode = !settings.MischiefMode; miMischief.Checked = settings.MischiefMode; settings.Save(); };
             trayMenu.Items.Add(miMischief);
 
-            miElusive = new ToolStripMenuItem("Elusive Mode (Runs from fast mouse)");
+            miElusive = new ToolStripMenuItem("Elusive Mode (Dodges grabs)");
             miElusive.Checked = settings.ElusiveMode;
             miElusive.Click += delegate { settings.ElusiveMode = !settings.ElusiveMode; miElusive.Checked = settings.ElusiveMode; settings.Save(); };
             trayMenu.Items.Add(miElusive);
@@ -1608,6 +1955,16 @@ namespace MarmaladeDesktopCat
             miStartup.Click += delegate { settings.ApplyStartup(!settings.StartWithWindows); miStartup.Checked = settings.StartWithWindows; settings.Save(); };
             trayMenu.Items.Add(miStartup);
 
+            ToolStripMenuItem moodRoot = new ToolStripMenuItem("Personality Mood");
+            miMoodNatural = new ToolStripMenuItem("Natural Cat (Balanced)", null, delegate { SetMoodPreset(0); });
+            miMoodSleepy = new ToolStripMenuItem("Sleepy Loaf (Extra Cozy)", null, delegate { SetMoodPreset(1); });
+            miMoodPlayful = new ToolStripMenuItem("Playful Hunter (Extra Curious)", null, delegate { SetMoodPreset(2); });
+            moodRoot.DropDownItems.Add(miMoodNatural);
+            moodRoot.DropDownItems.Add(miMoodSleepy);
+            moodRoot.DropDownItems.Add(miMoodPlayful);
+            UpdateMoodChecks();
+            trayMenu.Items.Add(moodRoot);
+
             ToolStripMenuItem sizeRoot = new ToolStripMenuItem("Cat Size");
             miSmall = new ToolStripMenuItem("Small (75%)", null, delegate { SetCatSize(0.75f); });
             miMed = new ToolStripMenuItem("Medium (100%)", null, delegate { SetCatSize(1.0f); });
@@ -1625,6 +1982,17 @@ namespace MarmaladeDesktopCat
             });
             trayMenu.Items.Add(miTidy);
 
+            miDebug = new ToolStripMenuItem("Debug / Behavior Info");
+            miDebug.Checked = settings.DebugInfo;
+            miDebug.Click += delegate
+            {
+                settings.DebugInfo = !settings.DebugInfo;
+                miDebug.Checked = settings.DebugInfo;
+                fx.DebugVisible = settings.DebugInfo;
+                settings.Save();
+            };
+            trayMenu.Items.Add(miDebug);
+
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Exit Marmalade", null, delegate { ExitCleanly(); });
 
@@ -1634,6 +2002,21 @@ namespace MarmaladeDesktopCat
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += delegate { CallCatToCursor(); };
+        }
+
+        private void UpdateMoodChecks()
+        {
+            if (miMoodNatural == null) return;
+            miMoodNatural.Checked = (settings.MoodPreset == 0);
+            miMoodSleepy.Checked = (settings.MoodPreset == 1);
+            miMoodPlayful.Checked = (settings.MoodPreset == 2);
+        }
+
+        private void SetMoodPreset(int preset)
+        {
+            settings.MoodPreset = preset;
+            UpdateMoodChecks();
+            settings.Save();
         }
 
         private void UpdateSizeChecks()
@@ -1657,10 +2040,15 @@ namespace MarmaladeDesktopCat
             NativeMethods.POINT cp;
             NativeMethods.GetCursorPos(out cp);
             clipActive = false;
+            roomHidden = false;
+            currentRoomHwnd = IntPtr.Zero;
             ridingHwnd = IntPtr.Zero;
+            approachGoal = ApproachGoal.None;
+            isPerchedOnIcon = false;
             catX = cp.X;
             catY = cp.Y - 40;
             facing = 1;
+            vx = 0f; vy = 0f;
             SwitchState(CatState.Fall, 3f);
             fx.AddParticle(ParticleKind.Heart, cp.X, cp.Y - 30, 0, -35, 1.0f, 11, Color.FromArgb(255, 112, 142));
             if (settings.SoundEnabled) CatAudio.PlayMeow();
@@ -1676,9 +2064,20 @@ namespace MarmaladeDesktopCat
             fx.Fish.X = Clamp(cp.X, wa.Left + 40, wa.Right - 40);
             fx.Fish.Y = Math.Min(cp.Y, wa.Bottom - 160);
             fx.Fish.Vy = 20f;
-            if (clipActive) { clipActive = false; catY = wa.Bottom; }
-            ridingHwnd = IntPtr.Zero;
-            SwitchState(CatState.EatTreat, 12f);
+            clipActive = false;
+            roomHidden = false;
+            approachGoal = ApproachGoal.None;
+            if (currentRoomHwnd != IntPtr.Zero || catY < wa.Bottom - 10)
+            {
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+                isPerchedOnIcon = false;
+                BeginJumpTo(Clamp(fx.Fish.X - 30f, wa.Left + 36, wa.Right - 36), wa.Bottom, false, IntPtr.Zero, CatState.EatTreat, false, 0);
+            }
+            else
+            {
+                SwitchState(CatState.EatTreat, 12f);
+            }
             if (settings.SoundEnabled) CatAudio.PlaySqueak();
         }
 
@@ -1686,13 +2085,26 @@ namespace MarmaladeDesktopCat
         {
             NativeMethods.POINT cp;
             NativeMethods.GetCursorPos(out cp);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             fx.Yarn.Active = true;
             fx.Yarn.X = cp.X;
             fx.Yarn.Y = cp.Y;
             fx.Yarn.Vx = (rng.Next(2) == 0 ? 1 : -1) * rng.Next(180, 290);
             fx.Yarn.Vy = -190f;
             clipActive = false;
-            SwitchState(CatState.PlayYarn, 14f);
+            roomHidden = false;
+            approachGoal = ApproachGoal.None;
+            if (currentRoomHwnd != IntPtr.Zero || catY < wa.Bottom - 10)
+            {
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+                isPerchedOnIcon = false;
+                BeginJumpTo(Clamp(catX, wa.Left + 40, wa.Right - 40), wa.Bottom, false, IntPtr.Zero, CatState.PlayYarn, false, 0);
+            }
+            else
+            {
+                SwitchState(CatState.PlayYarn, 14f);
+            }
         }
 
         private void StartLaserPlay()
@@ -1705,7 +2117,20 @@ namespace MarmaladeDesktopCat
             laserTimer = 12f;
             PickNextLaserSpot();
             clipActive = false;
-            SwitchState(CatState.ChaseLaser, 12f);
+            roomHidden = false;
+            approachGoal = ApproachGoal.None;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (currentRoomHwnd != IntPtr.Zero || catY < wa.Bottom - 10)
+            {
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+                isPerchedOnIcon = false;
+                BeginJumpTo(Clamp(catX, wa.Left + 40, wa.Right - 40), wa.Bottom, false, IntPtr.Zero, CatState.ChaseLaser, false, 0);
+            }
+            else
+            {
+                SwitchState(CatState.ChaseLaser, 12f);
+            }
             if (settings.SoundEnabled) CatAudio.PlaySqueak();
         }
 
@@ -1720,6 +2145,9 @@ namespace MarmaladeDesktopCat
         {
             clipActive = false;
             fx.LaserActive = false;
+            approachGoal = ApproachGoal.None;
+            sleepPose = (SleepPose)rng.Next(4);
+            sleepPoseShiftTimer = (float)rng.Next(60, 140);
             SwitchState(CatState.Sleep, 25f);
         }
 
@@ -1727,7 +2155,9 @@ namespace MarmaladeDesktopCat
         {
             clipActive = false;
             fx.LaserActive = false;
+            approachGoal = ApproachGoal.None;
             energy = Math.Min(100, energy + 25);
+            playfulness = Math.Max(15, playfulness - 25);
             facing = rng.Next(2) == 0 ? 1 : -1;
             SwitchState(CatState.Run, 4.5f);
             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 62 * settings.Scale, 0, -20, 0.8f, 14, Color.FromArgb(255, 200, 30));
@@ -1736,14 +2166,28 @@ namespace MarmaladeDesktopCat
 
         private void ExitCleanly()
         {
-            tickTimer.Stop();
-            if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); }
-            fx.Close();
             Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            tickTimer.Stop();
+            if (trayIcon != null)
+            {
+                trayIcon.Visible = false;
+                trayIcon.Dispose();
+                trayIcon = null;
+            }
+            if (fx != null && !fx.IsDisposed)
+            {
+                fx.Close();
+            }
+            base.OnFormClosing(e);
         }
 
         private void OnCatMouseDown(object sender, MouseEventArgs e)
         {
+            if (roomHidden || state == CatState.Hidden) return;
             if (e.Button == MouseButtons.Right)
             {
                 NativeMethods.SetForegroundWindow(Handle);
@@ -1752,20 +2196,35 @@ namespace MarmaladeDesktopCat
             }
             if (e.Button == MouseButtons.Left)
             {
-                if (state == CatState.Hidden) return;
-                // In elusive mode when wide awake, occasionally dodge right before grab
-                if (settings.ElusiveMode && (state == CatState.Walk || state == CatState.Run || state == CatState.Idle) && rng.NextDouble() < 0.35)
+                grabAttemptCount++;
+                grabAttemptResetTimer = 4.0f;
+
+                // Wake gently if sleeping
+                if (state == CatState.Sleep)
                 {
+                    sleepPeekTimer = 1.5f;
+                    happyBlinkTimer = 1.4f;
+                }
+
+                // In Elusive Mode, dodge repeated grab attempts or fast alert grabs!
+                bool alert = (state == CatState.Walk || state == CatState.Run || state == CatState.Idle || state == CatState.ChaseMouse);
+                if (settings.ElusiveMode && (grabAttemptCount >= 2 || (alert && rng.NextDouble() < 0.35)))
+                {
+                    grabAttemptCount = 0;
                     TriggerStartleAndFlee();
                     return;
                 }
+
                 isDragging = true;
                 didMoveWhileDrag = false;
                 dragStartCursor = Cursor.Position;
                 dragOffX = catX - dragStartCursor.X;
                 dragOffY = catY - dragStartCursor.Y;
                 clipActive = false;
+                approachGoal = ApproachGoal.None;
+                currentRoomHwnd = IntPtr.Zero;
                 ridingHwnd = IntPtr.Zero;
+                isPerchedOnIcon = false;
                 SwitchState(CatState.Dragged, 999f);
                 if (settings.SoundEnabled) CatAudio.PlaySqueak();
             }
@@ -1788,29 +2247,88 @@ namespace MarmaladeDesktopCat
             if (!didMoveWhileDrag)
             {
                 // Quick click = affectionate pet!
+                grabAttemptCount = 0;
                 happyBlinkTimer = 1.6f;
+                slowBlinkTimer = 0.8f;
                 mood = Math.Min(100, mood + 10);
                 fx.AddParticle(ParticleKind.Heart, catX + rng.Next(-12, 13), catY - 58 * settings.Scale, rng.Next(-14, 15), -38, 1.2f, 11, Color.FromArgb(255, 98, 132));
                 if (settings.SoundEnabled) CatAudio.PlayPurr();
-                // Land back onto nearest ground if not on ground
-                if (state == CatState.Dragged) SwitchState(CatState.Fall, 5f);
+                if (state == CatState.Dragged)
+                {
+                    vx = 0f; vy = 0f;
+                    SwitchState(CatState.Fall, 5f);
+                }
             }
             else
             {
-                // Dropped after drag - check if near a window ledge, else fall!
+                // Dropped after drag - check if near a climbable small window ledge, else fall!
                 WindowRoom ledge = FindWindowLedgeBelow(catX, catY - 12);
-                if (ledge != null && Math.Abs(ledge.Rect.Top - catY) < 16)
+                if (ledge != null && Math.Abs(ledge.Rect.Top - catY) < 18)
                 {
                     catY = ledge.Rect.Top;
+                    currentRoomHwnd = ledge.Hwnd;
                     ridingHwnd = ledge.Hwnd;
                     ridingRect = ledge.Rect;
-                    SwitchState(CatState.Sit, 2.5f);
+                    roomVisitTimer = (float)rng.Next(22, 46);
+                    SwitchState(CatState.Sit, 4.5f);
                 }
                 else
                 {
+                    vx = 0f; vy = 0f;
                     SwitchState(CatState.Fall, 6f);
                 }
             }
+        }
+
+        private bool IsWindowCloaked(IntPtr hwnd)
+        {
+            int cloaked = 0;
+            try
+            {
+                if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0)
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private WindowRoom FindRoomByHwnd(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return null;
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                if (rooms[i].Hwnd == hwnd) return rooms[i];
+            }
+            for (int i = 0; i < allVisibleWindows.Count; i++)
+            {
+                if (allVisibleWindows[i].Hwnd == hwnd) return allVisibleWindows[i];
+            }
+            return null;
+        }
+
+        private float GetCurrentSurfaceFloorY()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (currentRoomHwnd != IntPtr.Zero)
+            {
+                WindowRoom wr = FindRoomByHwnd(currentRoomHwnd);
+                if (wr != null && wr.IsSmallRoom && Math.Abs(catY - wr.Rect.Top) <= 18f)
+                    return wr.Rect.Top;
+                return Math.Min(wa.Bottom, ridingRect.Bottom - 2f);
+            }
+            if (isPerchedOnIcon && targetIcon != null)
+                return targetIcon.ScreenPos.Y + 6f;
+            return wa.Bottom;
+        }
+
+        private void PushEmptyCanvas()
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.Clear(Color.Transparent);
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.ResetClip();
+            g.ResetTransform();
+            PushCanvas(Left, Top);
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -1820,6 +2338,7 @@ namespace MarmaladeDesktopCat
             lastTick = now;
             if (dt > 0.1f) dt = 0.033f;
             if (dt < 0.005f) dt = 0.005f;
+            worldTime += dt;
 
             // Check fullscreen pause politely every 1s
             fullscreenTimer -= dt;
@@ -1845,12 +2364,20 @@ namespace MarmaladeDesktopCat
             }
             if (isPausedFullscreen) return;
 
-            // Refresh open "room" windows ~3x/sec
+            // Refresh open "room" windows ~4x/sec with Z-order + eligibility
             roomScanTimer -= dt;
             if (roomScanTimer <= 0f)
             {
-                roomScanTimer = 0.35f;
-                rooms = NativeMethods.GetRoomWindows(Handle, fx.Handle);
+                roomScanTimer = 0.25f;
+                rooms = NativeMethods.GetRoomWindows(Handle, fx.Handle, settings.Scale, out allVisibleWindows);
+            }
+
+            // Refresh desktop icons periodically while in Desktop Home
+            iconScanTimer -= dt;
+            if (iconScanTimer <= 0f)
+            {
+                iconScanTimer = (currentRoomHwnd == IntPtr.Zero) ? 2.2f : 6.0f;
+                cachedIcons = iconHelper.GetIcons();
             }
 
             // Reassert topmost occasionally so taskbar doesn't cover the cat
@@ -1864,82 +2391,233 @@ namespace MarmaladeDesktopCat
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
             }
 
-            // Track ridden window movement live every tick for buttery smooth riding
-            if (ridingHwnd != IntPtr.Zero && state != CatState.Fall && state != CatState.Jump && state != CatState.Dragged && state != CatState.Hidden)
+            // Tick global cooldowns & timers
+            animTime += dt;
+            stateTimer -= dt;
+            bellOsCooldown -= dt;
+            pawCooldown -= dt;
+            puffHopCooldown -= dt;
+            cursorNoticeCooldown -= dt;
+            if (happyBlinkTimer > 0f) happyBlinkTimer -= dt;
+            if (slowBlinkTimer > 0f) slowBlinkTimer -= dt;
+            if (sleepPeekTimer > 0f) sleepPeekTimer -= dt;
+            if (grabAttemptResetTimer > 0f)
             {
-                NativeMethods.RECT r;
-                if (NativeMethods.GetWindowBounds(ridingHwnd, out r))
-                {
-                    int dx = r.Left - ridingRect.Left;
-                    int dy = r.Top - ridingRect.Top;
-                    int dw = r.Width - ridingRect.Width;
-                    ridingRect = r.ToRectangle();
+                grabAttemptResetTimer -= dt;
+                if (grabAttemptResetTimer <= 0f) grabAttemptCount = 0;
+            }
+            DecrementActionCooldowns(dt);
 
-                    if (dx != 0 || dy != 0)
+            // Detect foreground window switches (stay attached to currentRoomHwnd, boost curiosity!)
+            IntPtr fgNow = NativeMethods.GetForegroundWindow();
+            if (fgNow != prevForegroundHwnd && fgNow != Handle && fgNow != fx.Handle)
+            {
+                prevForegroundHwnd = fgNow;
+                curiosity = Math.Min(100f, curiosity + 12f);
+
+                // Rare startled puff-tail hop if a window suddenly pops over the cat at Desktop Home
+                if (currentRoomHwnd == IntPtr.Zero && !roomHidden && state != CatState.Sleep &&
+                    state != CatState.Jump && state != CatState.Fall && puffHopCooldown <= 0f)
+                {
+                    NativeMethods.RECT fgRect;
+                    if (NativeMethods.GetWindowBounds(fgNow, out fgRect))
                     {
-                        catX += dx;
-                        catY += dy;
-                        targetX += dx;
-                        if (Math.Abs(dx) > 28 || Math.Abs(dy) > 28)
+                        Rectangle fgr = fgRect.ToRectangle();
+                        Rectangle primaryWa = Screen.PrimaryScreen.WorkingArea;
+                        if (fgr.Contains((int)catX, (int)catY - 24) && catY < primaryWa.Bottom - 16 && rng.NextDouble() < 0.25)
                         {
-                            // User shook/flung the window fast!
-                            ridingHwnd = IntPtr.Zero;
-                            clipActive = false;
-                            TriggerStartleAndFall();
+                            puffHopCooldown = 90f;
+                            fx.AddParticle(ParticleKind.Exclaim, catX, catY - 62 * settings.Scale, 0, -24, 0.8f, 14, Color.FromArgb(255, 198, 42));
+                            vx = (rng.Next(2) == 0 ? -1 : 1) * 90f;
+                            vy = -180f;
+                            SwitchState(CatState.Fall, 4f);
                         }
                     }
-                    if (dw != 0 && (state != CatState.Climb && state != CatState.Scratch && state != CatState.EnterEdge && state != CatState.Peek))
+                }
+            }
+
+            // Room ownership, minimize/close/restore tracking & live riding
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (currentRoomHwnd != IntPtr.Zero)
+            {
+                if (!NativeMethods.IsWindow(currentRoomHwnd))
+                {
+                    // Owned room window was closed completely!
+                    currentRoomHwnd = IntPtr.Zero;
+                    ridingHwnd = IntPtr.Zero;
+                    clipActive = false;
+                    approachGoal = ApproachGoal.None;
+                    if (roomHidden)
                     {
-                        if (catX > ridingRect.Right - 14) catX = ridingRect.Right - 14;
+                        roomHidden = false;
+                        SwitchState(CatState.Hidden, 1.2f);
                     }
-                    // Update clip edge if peeking/entering window border
-                    if (clipActive && portalHwnd == ridingHwnd)
+                    else if (catY < wa.Bottom - 16f)
                     {
-                        if (clipSide == 1) clipEdge = ridingRect.Left;
-                        else if (clipSide == 2) clipEdge = ridingRect.Right;
-                        else if (clipSide == 3) clipEdge = ridingRect.Top;
+                        TriggerStartleAndFall();
+                    }
+                }
+                else if (!NativeMethods.IsWindowVisible(currentRoomHwnd) || NativeMethods.IsIconic(currentRoomHwnd) || IsWindowCloaked(currentRoomHwnd))
+                {
+                    // Owned room window was minimized/hidden! Vanish immediately WITH it!
+                    if (!roomHidden)
+                    {
+                        roomHidden = true;
+                        roomHiddenTimer = 0f;
+                        roomHiddenExpire = (float)rng.Next(26, 44);
+                        SetClickThrough(true);
+                        PushEmptyCanvas();
+                    }
+                    roomHiddenTimer += dt;
+                    if (roomHiddenTimer >= roomHiddenExpire)
+                    {
+                        // Stayed minimized too long -> slip silently back to Desktop Home
+                        currentRoomHwnd = IntPtr.Zero;
+                        ridingHwnd = IntPtr.Zero;
+                        roomHidden = false;
+                        clipActive = false;
+                        approachGoal = ApproachGoal.None;
+                        SwitchState(CatState.Hidden, 1.5f);
                     }
                 }
                 else
                 {
-                    // Window closed/minimized/cloaked!
-                    ridingHwnd = IntPtr.Zero;
-                    clipActive = false;
-                    SwitchState(CatState.Fall, 5f);
+                    if (roomHidden)
+                    {
+                        // User restored the room window within ~25-45s! Wake up right inside it!
+                        roomHidden = false;
+                        NativeMethods.RECT rr;
+                        if (NativeMethods.GetWindowBounds(currentRoomHwnd, out rr))
+                        {
+                            ridingHwnd = currentRoomHwnd;
+                            ridingRect = rr.ToRectangle();
+                            WindowRoom wr = FindRoomByHwnd(currentRoomHwnd);
+                            catX = Clamp(catX, ridingRect.Left + 24, ridingRect.Right - 24);
+                            if (wr != null && wr.IsSmallRoom && catY <= ridingRect.Top + 20)
+                                catY = ridingRect.Top;
+                            else
+                                catY = Math.Min(wa.Bottom, ridingRect.Bottom - 2f);
+                            happyBlinkTimer = 1.1f;
+                            fx.AddParticle(ParticleKind.Question, catX, catY - 58 * settings.Scale, 0, -26, 0.9f, 12, Color.FromArgb(255, 205, 80));
+                            SwitchState(CatState.Sit, 4.0f);
+                        }
+                    }
+
+                    if (!roomHidden && state != CatState.Fall && state != CatState.Jump && state != CatState.Dragged && state != CatState.Hidden)
+                    {
+                        NativeMethods.RECT r;
+                        if (NativeMethods.GetWindowBounds(currentRoomHwnd, out r))
+                        {
+                            int dx = r.Left - ridingRect.Left;
+                            int dy = r.Top - ridingRect.Top;
+                            int dw = r.Width - ridingRect.Width;
+                            ridingRect = r.ToRectangle();
+
+                            if (dx != 0 || dy != 0)
+                            {
+                                catX += dx;
+                                catY += dy;
+                                targetX += dx;
+                                climbEdgeX += dx;
+                                climbTargetY += dy;
+                                if (Math.Abs(dx) > 28 || Math.Abs(dy) > 28)
+                                {
+                                    // User shook/flung the window fast!
+                                    currentRoomHwnd = IntPtr.Zero;
+                                    ridingHwnd = IntPtr.Zero;
+                                    clipActive = false;
+                                    approachGoal = ApproachGoal.None;
+                                    TriggerStartleAndFall();
+                                }
+                            }
+                            if (dw != 0 && state != CatState.Climb && state != CatState.Scratch && state != CatState.EnterEdge && state != CatState.Peek)
+                            {
+                                catX = Clamp(catX, ridingRect.Left + 14, ridingRect.Right - 14);
+                            }
+                            if (clipActive && portalHwnd == currentRoomHwnd)
+                            {
+                                if (portalEdgeKind == 0) clipEdge = ridingRect.Left;
+                                else if (portalEdgeKind == 1) clipEdge = ridingRect.Right;
+                                else if (portalEdgeKind == 2) clipEdge = ridingRect.Top;
+                                else if (portalEdgeKind == 3) clipEdge = ridingRect.Bottom;
+                            }
+                        }
+                    }
                 }
             }
 
-            // Cursor physics
+            if (roomHidden)
+            {
+                fx.Step(dt, wa.Bottom, rooms);
+                fx.RenderIfNeeded(allVisibleWindows, wa);
+                return;
+            }
+
+            // Room visit duration countdown (keeps ~75-80% Desktop Home bias)
+            if (currentRoomHwnd != IntPtr.Zero && state != CatState.Peek && state != CatState.EnterEdge && state != CatState.Hidden)
+            {
+                roomVisitTimer -= dt;
+            }
+
+            // Cursor physics & gaze tracking
             NativeMethods.POINT cp;
             NativeMethods.GetCursorPos(out cp);
             float cursorSpeed = 0f;
+            float cdx = 0f, cdy = 0f;
             if (hasPrevCursor)
             {
-                float cdx = cp.X - prevCursor.X;
-                float cdy = cp.Y - prevCursor.Y;
+                cdx = cp.X - prevCursor.X;
+                cdy = cp.Y - prevCursor.Y;
                 cursorSpeed = (float)Math.Sqrt(cdx * cdx + cdy * cdy) / dt;
             }
             prevCursor = new Point(cp.X, cp.Y);
             hasPrevCursor = true;
 
-            // Update timers
-            animTime += dt;
-            stateTimer -= dt;
-            mischiefCooldown -= dt;
-            bellOsCooldown -= dt;
-            pawCooldown -= dt;
-            if (happyBlinkTimer > 0) happyBlinkTimer -= dt;
+            if (cursorSpeed > 25f)
+            {
+                if (cursorStillTimer > 3.0f) curiosity = Math.Min(100f, curiosity + 10f);
+                cursorStillTimer = 0f;
+            }
+            else
+            {
+                cursorStillTimer += dt;
+            }
+
+            // Smooth gaze & ear tracking toward cursor
+            float headWorldX = catX + facing * 10f * settings.Scale;
+            float headWorldY = catY - 36f * settings.Scale;
+            float gx = cp.X - headWorldX;
+            float gy = cp.Y - headWorldY;
+            float gLen = (float)Math.Sqrt(gx * gx + gy * gy);
+            float targetGazeX = 0f, targetGazeY = 0f;
+            if (gLen > 4f && gLen < 900f)
+            {
+                targetGazeX = Clamp((gx * facing) / 140f, -1f, 1f);
+                targetGazeY = Clamp(gy / 140f, -1f, 1f);
+            }
+            gazeX += (targetGazeX - gazeX) * Math.Min(1f, dt * 8f);
+            gazeY += (targetGazeY - gazeY) * Math.Min(1f, dt * 8f);
+
+            // Tail balance counters horizontal motion
+            float targetTailBal = Clamp(-vx * 0.04f, -12f, 12f);
+            tailBalanceOffset += (targetTailBal - tailBalanceOffset) * Math.Min(1f, dt * 6f);
+
+            // Determine click-through state based on Z-order occlusion at cursor!
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 8f);
+            bool cursorOccluded = (state == CatState.Hidden) ||
+                                  OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip);
+            SetClickThrough(cursorOccluded);
 
             // Squash & stretch elastic recovery
             squashX += (1f - squashX) * Math.Min(1f, dt * 12f);
             squashY += (1f - squashY) * Math.Min(1f, dt * 12f);
 
-            // Blinking
+            // Natural blinking + slow affectionate blink when cursor rests calmly nearby
             blinkTimer -= dt;
             if (blinkTimer <= 0f)
             {
                 isBlinking = !isBlinking;
-                blinkTimer = isBlinking ? 0.14f : (float)(2.0 + rng.NextDouble() * 3.8);
+                blinkTimer = isBlinking ? 0.14f : (float)(2.2 + rng.NextDouble() * 4.2);
             }
 
             // Update laser target
@@ -1958,22 +2636,32 @@ namespace MarmaladeDesktopCat
                 if (laserTimer <= 0f) fx.LaserActive = false;
             }
 
-            // Mouse hover interaction (Elusive flee vs gentle petting!)
-            if (state != CatState.Dragged && state != CatState.Hidden && state != CatState.Fall && state != CatState.Jump && state != CatState.EnterEdge)
+            // Mouse hover interaction: separated hunting vs direct lunge fleeing!
+            if (!cursorOccluded && state != CatState.Dragged && state != CatState.Hidden &&
+                state != CatState.Fall && state != CatState.Jump && state != CatState.EnterEdge)
             {
-                float distToMouse = Dist(cp.X, cp.Y, catX, catY - 26 * settings.Scale);
-                if (settings.ElusiveMode && distToMouse < 88f && cursorSpeed > 280f &&
-                    state != CatState.Sleep && state != CatState.Startled && state != CatState.ChaseLaser && state != CatState.ChaseMouse)
+                float bodyCx = catX;
+                float bodyCy = catY - 26f * settings.Scale;
+                float distToMouse = Dist(cp.X, cp.Y, bodyCx, bodyCy);
+
+                // Moving toward the cat?
+                float dotToward = (bodyCx - cp.X) * cdx + (bodyCy - cp.Y) * cdy;
+                bool directLunge = settings.ElusiveMode && distToMouse < 46f && cursorSpeed > 780f && dotToward > 0f &&
+                                   state != CatState.Sleep && state != CatState.Startled &&
+                                   state != CatState.ChaseLaser && state != CatState.ChaseMouse && state != CatState.SwatCursor;
+
+                if (directLunge)
                 {
                     TriggerStartleAndFlee();
                 }
                 else if (distToMouse < 44f && cursorSpeed < 150f && state != CatState.Run && state != CatState.Scratch)
                 {
                     petHoverAccum += dt;
-                    if (petHoverAccum > 0.45f)
+                    if (petHoverAccum > 0.55f)
                     {
                         petHoverAccum = 0f;
-                        happyBlinkTimer = 1.0f;
+                        happyBlinkTimer = 1.1f;
+                        slowBlinkTimer = 0.7f;
                         mood = Math.Min(100, mood + 2);
                         fx.AddParticle(ParticleKind.Heart, catX + rng.Next(-14, 15), catY - 56 * settings.Scale, rng.Next(-10, 11), -30, 1.0f, 9f, Color.FromArgb(255, 110, 140));
                     }
@@ -1981,27 +2669,109 @@ namespace MarmaladeDesktopCat
                 else
                 {
                     petHoverAccum = Math.Max(0f, petHoverAccum - dt);
+                    if (distToMouse < 130f && cursorSpeed < 30f && state != CatState.Sleep && rng.NextDouble() < 0.008)
+                    {
+                        slowBlinkTimer = 0.65f;
+                    }
+                }
+
+                // Sleeping cat subtly twitches ears / peeks eyes if cursor waves nearby
+                if (state == CatState.Sleep && distToMouse < 130f && cursorSpeed > 180f)
+                {
+                    sleepPeekTimer = 1.3f;
+                    if (distToMouse < 42f && cursorSpeed > 650f)
+                    {
+                        // Woken gently from nap by close wave
+                        SwitchState(CatState.Stretch, 2.4f);
+                    }
                 }
             }
 
-            // Energy balance
-            if (state == CatState.Sleep || state == CatState.Loaf)
-                energy = Math.Min(100f, energy + dt * 5.2f);
-            else if (state == CatState.Run || state == CatState.Climb || state == CatState.Jump || state == CatState.ChaseLaser)
-                energy = Math.Max(0f, energy - dt * 2.8f);
-            else
-                energy = Math.Max(0f, energy - dt * 0.45f);
+            // Continuous cursor curiosity interruption while calmly sitting/loafing/idling
+            if (!cursorOccluded && cursorNoticeCooldown <= 0f &&
+                (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf) &&
+                state != CatState.Sleep && sleepiness < 76f)
+            {
+                float dCursor = Dist(cp.X, cp.Y, catX, catY - 26f * settings.Scale);
+                if (cursorSpeed > 180f && dCursor < 460f && rng.NextDouble() < 0.05)
+                {
+                    cursorNoticeCooldown = 8f;
+                    curiosity = Math.Min(100f, curiosity + 14f);
+                    facing = cp.X >= catX ? 1 : -1;
+                    if (dCursor < 95f && cp.Y < catY - 28f * settings.Scale && cp.Y > catY - 120f * settings.Scale)
+                    {
+                        SwitchState(CatState.SwatCursor, 2.6f);
+                    }
+                    else if (TryStartVerticalCursorPursuit(cp))
+                    {
+                        // Started jumping/climbing toward elevated cursor!
+                    }
+                    else if (rng.NextDouble() < 0.55)
+                    {
+                        isCursorFollowing = true;
+                        cursorFollowTimer = (float)(4.0 + rng.NextDouble() * 5.0);
+                        SwitchState(CatState.ChaseMouse, 0.35f);
+                        chaseWiggling = true;
+                    }
+                }
+            }
 
-            // Step cat AI state machine
+            // Update internal drives smoothly
+            float sleepyBias = (settings.MoodPreset == 1) ? 1.45f : ((settings.MoodPreset == 2) ? 0.65f : 1.0f);
+            float playBias = (settings.MoodPreset == 2) ? 1.45f : ((settings.MoodPreset == 1) ? 0.65f : 1.0f);
+
+            if (state == CatState.Sleep)
+            {
+                energy = Math.Min(100f, energy + dt * 3.8f);
+                sleepiness = Math.Max(0f, sleepiness - dt * 0.55f);
+                playfulness = Math.Min(100f, playfulness + dt * 0.18f * playBias);
+            }
+            else if (state == CatState.Loaf || state == CatState.Sit)
+            {
+                energy = Math.Min(100f, energy + dt * 1.4f);
+                sleepiness = Clamp(sleepiness + dt * 0.12f * sleepyBias, 0f, 100f);
+            }
+            else if (state == CatState.Run || state == CatState.Climb || state == CatState.Jump || state == CatState.ChaseLaser)
+            {
+                energy = Math.Max(0f, energy - dt * 2.2f);
+                sleepiness = Math.Min(100f, sleepiness + dt * 0.38f * sleepyBias);
+                playfulness = Math.Max(0f, playfulness - dt * 0.35f);
+            }
+            else
+            {
+                energy = Math.Max(0f, energy - dt * 0.45f);
+                sleepiness = Math.Min(100f, sleepiness + dt * 0.22f * sleepyBias);
+                playfulness = Math.Min(100f, playfulness + dt * 0.12f * playBias);
+            }
+            curiosity = Clamp(curiosity - dt * 0.08f, 15f, 100f);
+            if (settings.MischiefMode)
+                mischiefDrive = Math.Min(100f, mischiefDrive + dt * 0.18f);
+            else
+                mischiefDrive = Math.Max(0f, mischiefDrive - dt * 0.5f);
+
+            // Step cat AI & physics
             StepStateMachine(dt, cp);
 
+            // Update debug overlay text if active
+            if (settings.DebugInfo)
+            {
+                string roomLabel = (currentRoomHwnd == IntPtr.Zero) ? "Desktop Home" : ("Room 0x" + currentRoomHwnd.ToString("X"));
+                fx.DebugVisible = true;
+                fx.DebugText = string.Format(
+                    "{0} | State: {1} | Last: {2}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive);
+            }
+            else
+            {
+                fx.DebugVisible = false;
+            }
+
             // Step FX overlay
-            float floorY = Screen.PrimaryScreen.WorkingArea.Bottom;
-            fx.Step(dt, floorY, rooms);
-            fx.RenderIfNeeded();
+            fx.Step(dt, wa.Bottom, rooms);
+            fx.RenderIfNeeded(allVisibleWindows, wa);
 
             // Lower render cadence while sleeping for ultra-low CPU
-            sleepyMode = (state == CatState.Sleep);
+            sleepyMode = (state == CatState.Sleep && sleepPeekTimer <= 0f);
             if (sleepyMode)
             {
                 sleepTickSkip = (sleepTickSkip + 1) % 3;
@@ -2015,6 +2785,17 @@ namespace MarmaladeDesktopCat
             RenderCat();
         }
 
+        private void DecrementActionCooldowns(float dt)
+        {
+            List<CatAction> keys = new List<CatAction>(actionCooldowns.Keys);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                CatAction k = keys[i];
+                if (actionCooldowns[k] > 0f)
+                    actionCooldowns[k] = Math.Max(0f, actionCooldowns[k] - dt);
+            }
+        }
+
         private void StepStateMachine(float dt, NativeMethods.POINT cp)
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -2024,13 +2805,21 @@ namespace MarmaladeDesktopCat
             switch (state)
             {
                 case CatState.Idle:
-                    if (stateTimer <= 0f) ChooseNextBehavior();
-                    break;
-
                 case CatState.Sit:
                 case CatState.Loaf:
                 case CatState.Groom:
                 case CatState.Stretch:
+                case CatState.BellyRoll:
+                    if (isPerchedOnIcon && targetIcon != null && rng.NextDouble() < 0.03)
+                    {
+                        // Verify icon still exists in cached list
+                        bool found = false;
+                        for (int i = 0; i < cachedIcons.Count; i++)
+                        {
+                            if (cachedIcons[i].Index == targetIcon.Index) { targetIcon = cachedIcons[i]; found = true; break; }
+                        }
+                        if (!found) { isPerchedOnIcon = false; targetIcon = null; SwitchState(CatState.Fall, 4f); break; }
+                    }
                     if (stateTimer <= 0f) ChooseNextBehavior();
                     break;
 
@@ -2038,82 +2827,125 @@ namespace MarmaladeDesktopCat
                     sleepBubbleTimer -= dt;
                     if (sleepBubbleTimer <= 0f)
                     {
-                        sleepBubbleTimer = 1.65f;
-                        fx.AddParticle(ParticleKind.Zzz, catX + 16 * facing * settings.Scale, catY - 38 * settings.Scale, 12f, -22f, 2.1f, 12f, Color.FromArgb(145, 195, 255));
+                        sleepBubbleTimer = (float)(7.5 + rng.NextDouble() * 4.5);
+                        fx.AddParticle(ParticleKind.Zzz, catX + 16 * facing * settings.Scale, catY - 34 * settings.Scale, 8f, -15f, 2.4f, 10f, Color.FromArgb(115, 168, 235));
                     }
-                    if (stateTimer <= 0f || energy >= 99f)
+                    sleepPoseShiftTimer -= dt;
+                    if (sleepPoseShiftTimer <= 0f)
                     {
-                        SwitchState(CatState.Stretch, 2.2f);
+                        sleepPoseShiftTimer = (float)rng.Next(65, 150);
+                        sleepPose = (SleepPose)(((int)sleepPose + 1 + rng.Next(3)) % 4);
+                    }
+                    if (stateTimer <= 0f || (sleepiness <= 6f && energy >= 96f))
+                    {
+                        SwitchState(rng.NextDouble() < 0.35 ? CatState.BellyRoll : CatState.Stretch, 2.8f);
                     }
                     break;
 
                 case CatState.Walk:
                     {
                         float speed = 64f * settings.Scale;
-                        float dx = targetX - catX;
-                        if (Math.Abs(dx) < 8f)
+                        if (isCursorFollowing)
                         {
-                            // Reached edge of surface: maybe climb, enter room edge, scratch, or sit!
-                            if (ridingHwnd != IntPtr.Zero && Math.Abs(catX - ridingRect.Left) < 28 && rng.NextDouble() < 0.35)
+                            cursorFollowTimer -= dt;
+                            float minX = (currentRoomHwnd != IntPtr.Zero) ? ridingRect.Left + 24 : wa.Left + 24;
+                            float maxX = (currentRoomHwnd != IntPtr.Zero) ? ridingRect.Right - 24 : wa.Right - 24;
+                            targetX = Clamp(cp.X, minX, maxX);
+                            if (cursorFollowTimer <= 0f)
                             {
-                                BeginEnterWindowEdge(ridingHwnd, ridingRect, 1);
+                                isCursorFollowing = false;
+                                SwitchState(CatState.Sit, (float)rng.Next(8, 18));
                                 break;
                             }
-                            if (ridingHwnd != IntPtr.Zero && Math.Abs(catX - ridingRect.Right) < 28 && rng.NextDouble() < 0.35)
+                        }
+
+                        float dx = targetX - catX;
+                        if (Math.Abs(dx) < 10f)
+                        {
+                            if (HandleApproachArrival()) break;
+                            if (isCursorFollowing)
                             {
-                                BeginEnterWindowEdge(ridingHwnd, ridingRect, 2);
+                                facing = cp.X >= catX ? 1 : -1;
+                                if (cp.Y < catY - 35f * settings.Scale && cp.Y > catY - 125f * settings.Scale && rng.NextDouble() < 0.35)
+                                {
+                                    isCursorFollowing = false;
+                                    SwitchState(CatState.SwatCursor, 2.6f);
+                                    break;
+                                }
+                                if (cursorFollowTimer > 1f) break; // sit/stand tracking cursor
+                            }
+
+                            // Reached edge of surface: maybe climb down or enter edge
+                            if (currentRoomHwnd != IntPtr.Zero && Math.Abs(catY - ridingRect.Top) < 14 &&
+                                (Math.Abs(catX - ridingRect.Left) < 32 || Math.Abs(catX - ridingRect.Right) < 32) &&
+                                roomVisitTimer <= 0f)
+                            {
+                                BeginExitRoomToHome();
                                 break;
                             }
                             ChooseNextBehavior();
                             break;
                         }
+
                         facing = dx >= 0 ? 1 : -1;
-                        catX += facing * speed * dt;
+                        vx = facing * speed;
+                        catX += vx * dt;
                         walkDist += speed * dt;
                         pawPrintTimer -= dt;
                         if (pawPrintTimer <= 0f && rng.NextDouble() < 0.35)
                         {
-                            pawPrintTimer = 0.55f;
-                            fx.AddPawPrint(catX, catY - 2f, facing > 0 ? 90f : -90f);
+                            pawPrintTimer = 0.65f;
+                            fx.AddPawPrint(catX, catY - 2f, facing > 0 ? 90f : -90f, currentRoomHwnd);
                         }
-                        // Screen edge wrap (walks out one edge, peeks from the other!)
-                        if (catX < wa.Left - 8 && ridingHwnd == IntPtr.Zero)
+
+                        if (currentRoomHwnd != IntPtr.Zero)
                         {
-                            BeginEnterScreenEdge(2);
-                            break;
+                            catX = Clamp(catX, ridingRect.Left + 14, ridingRect.Right - 14);
                         }
-                        if (catX > wa.Right + 8 && ridingHwnd == IntPtr.Zero)
+                        else if (!isPerchedOnIcon && approachGoal == ApproachGoal.None)
                         {
-                            BeginEnterScreenEdge(1);
-                            break;
+                            // Screen edge wrap (walks out one edge, peeks from the other!)
+                            if (catX < wa.Left - 8)
+                            {
+                                BeginEnterScreenEdge(2);
+                                break;
+                            }
+                            if (catX > wa.Right + 8)
+                            {
+                                BeginEnterScreenEdge(1);
+                                break;
+                            }
                         }
-                        if (stateTimer <= 0f) ChooseNextBehavior();
+
+                        if (approachGoal == ApproachGoal.None && !isCursorFollowing && stateTimer <= 0f)
+                            ChooseNextBehavior();
                     }
                     break;
 
                 case CatState.Run:
                     {
                         float speed = 225f * settings.Scale;
-                        catX += facing * speed * dt;
+                        vx = facing * speed;
+                        catX += vx * dt;
                         walkDist += speed * dt * 1.4f;
                         pawPrintTimer -= dt;
                         if (pawPrintTimer <= 0f)
                         {
-                            pawPrintTimer = 0.2f;
-                            fx.AddPawPrint(catX, catY - 2f, facing > 0 ? 90f : -90f);
+                            pawPrintTimer = 0.22f;
+                            fx.AddPawPrint(catX, catY - 2f, facing > 0 ? 90f : -90f, currentRoomHwnd);
                         }
 
-                        // If running on a window and hits edge, leap off or dive in!
-                        if (ridingHwnd != IntPtr.Zero)
+                        if (currentRoomHwnd != IntPtr.Zero)
                         {
-                            if (catX < ridingRect.Left + 8 || catX > ridingRect.Right - 8)
+                            if (catX < ridingRect.Left + 12 || catX > ridingRect.Right - 12)
                             {
                                 if (rng.NextDouble() < 0.45)
                                 {
-                                    BeginEnterWindowEdge(ridingHwnd, ridingRect, catX < ridingRect.Left + 8 ? 1 : 2);
+                                    BeginEnterWindowEdge(currentRoomHwnd, ridingRect, catX < ridingRect.Left + 12 ? 1 : 2, true);
                                 }
                                 else
                                 {
+                                    currentRoomHwnd = IntPtr.Zero;
                                     ridingHwnd = IntPtr.Zero;
                                     vx = facing * 130f;
                                     vy = -240f;
@@ -2124,29 +2956,15 @@ namespace MarmaladeDesktopCat
                         }
                         else
                         {
-                            // Escaping into a window edge along the way!
-                            if (rooms.Count > 0 && rng.NextDouble() < 0.04)
-                            {
-                                WindowRoom r = rooms[rng.Next(rooms.Count)];
-                                if (Math.Abs(catX - r.Rect.Left) < 35 && catY >= r.Rect.Top && catY <= r.Rect.Bottom)
-                                {
-                                    BeginEnterWindowEdge(r.Hwnd, r.Rect, 1);
-                                    break;
-                                }
-                                if (Math.Abs(catX - r.Rect.Right) < 35 && catY >= r.Rect.Top && catY <= r.Rect.Bottom)
-                                {
-                                    BeginEnterWindowEdge(r.Hwnd, r.Rect, 2);
-                                    break;
-                                }
-                            }
                             if (catX < wa.Left + 10) { BeginEnterScreenEdge(2); break; }
                             if (catX > wa.Right - 10) { BeginEnterScreenEdge(1); break; }
                         }
 
                         if (stateTimer <= 0f)
                         {
+                            vx = 0f;
                             squashX = 1.15f; squashY = 0.88f;
-                            SwitchState(CatState.Sit, 2.2f);
+                            SwitchState(CatState.Sit, (float)rng.Next(6, 15));
                         }
                     }
                     break;
@@ -2157,64 +2975,129 @@ namespace MarmaladeDesktopCat
                     vy += 650f * dt;
                     if (runAfterStartleTimer <= 0f)
                     {
-                        // Flee opposite to cursor!
                         facing = (cp.X > catX) ? -1 : 1;
-                        // Try to leap onto an open window or bolt through a window room!
-                        if (rooms.Count > 0 && rng.NextDouble() < 0.45 && ridingHwnd == IntPtr.Zero)
+                        // Flee across floor or dive into a nearby window edge!
+                        WindowRoom near = FindNearestRoomForEscape();
+                        if (near != null && currentRoomHwnd == IntPtr.Zero && rng.NextDouble() < 0.45 && near.IsClimbable && Math.Abs(near.Rect.Top - catY) < 230f * settings.Scale)
                         {
-                            WindowRoom wr = rooms[rng.Next(rooms.Count)];
-                            BeginJumpTo(wr.Rect.Left + rng.Next(40, Math.Max(45, wr.Rect.Width - 40)), wr.Rect.Top, true, wr.Hwnd);
+                            float tx = near.Rect.Left + rng.Next(40, Math.Max(45, near.Rect.Width - 40));
+                            BeginJumpTo(tx, near.Rect.Top, true, near.Hwnd, CatState.Sit, false, 0);
                         }
                         else
                         {
-                            SwitchState(CatState.Run, 1.8f);
+                            SwitchState(CatState.Run, 1.7f);
                         }
                     }
                     break;
 
                 case CatState.Jump:
-                    jumpT += dt / Math.Max(0.18f, jumpDur);
-                    if (jumpT >= 1f)
                     {
-                        catX = jumpEndX;
-                        catY = jumpEndY;
-                        squashX = 1.24f; squashY = 0.78f;
-                        clipActive = false;
-                        if (jumpToWindow && jumpTargetHwnd != IntPtr.Zero)
+                        if (jumpPhase == 0)
                         {
-                            NativeMethods.RECT jr;
-                            if (NativeMethods.GetWindowBounds(jumpTargetHwnd, out jr))
+                            // Phase 0: Crouch anticipation
+                            jumpPhaseTimer -= dt;
+                            squashX = 1.20f;
+                            squashY = 0.76f;
+                            facing = (jumpEndX >= jumpStartX) ? 1 : -1;
+                            if (jumpPhaseTimer <= 0f)
                             {
-                                ridingHwnd = jumpTargetHwnd;
-                                ridingRect = jr.ToRectangle();
-                                catY = ridingRect.Top;
-                                SwitchState(CatState.Sit, 2.0f);
-                                break;
+                                float G = 1280f * settings.Scale;
+                                float dx = jumpEndX - jumpStartX;
+                                float apexClear = Math.Max(38f * settings.Scale, Math.Abs(dx) * 0.16f);
+                                float apexY = Math.Min(jumpStartY, jumpEndY) - apexClear;
+                                float tUp = (float)Math.Sqrt(2.0 * Math.Max(4f, jumpStartY - apexY) / G);
+                                float tDown = (float)Math.Sqrt(2.0 * Math.Max(4f, jumpEndY - apexY) / G);
+                                jumpDur = Math.Max(0.24f, tUp + tDown);
+                                vx = dx / jumpDur;
+                                vy = -G * tUp;
+                                jumpT = 0f;
+                                jumpPhase = 1;
+                                squashX = 0.88f;
+                                squashY = 1.18f;
                             }
                         }
-                        ridingHwnd = IntPtr.Zero;
-                        SwitchState(CatState.Sit, 1.6f);
-                    }
-                    else
-                    {
-                        float t = jumpT;
-                        catX = jumpStartX + (jumpEndX - jumpStartX) * t;
-                        float baseLine = jumpStartY + (jumpEndY - jumpStartY) * t;
-                        float arcHeight = Math.Max(75f, Math.Abs(jumpStartY - jumpEndY) * 0.45f + Math.Abs(jumpEndX - jumpStartX) * 0.25f);
-                        catY = baseLine - (float)(4.0 * arcHeight * t * (1.0 - t));
-                        facing = (jumpEndX >= jumpStartX) ? 1 : -1;
+                        else if (jumpPhase == 1)
+                        {
+                            // Phase 1: True parabolic ballistic flight
+                            float G = 1280f * settings.Scale;
+                            catX += vx * dt;
+                            catY += vy * dt;
+                            vy += G * dt;
+                            jumpT += dt / Math.Max(0.18f, jumpDur);
+                            if (jumpT >= 1f)
+                            {
+                                catX = jumpEndX;
+                                catY = jumpEndY;
+                                vx = 0f; vy = 0f;
+                                squashX = 1.26f; squashY = 0.76f;
+                                tailBalanceOffset = -12f;
+                                jumpPhase = 2;
+                                jumpPhaseTimer = 0.14f;
+                            }
+                        }
+                        else
+                        {
+                            // Phase 2: Landing recovery
+                            jumpPhaseTimer -= dt;
+                            if (jumpPhaseTimer <= 0f)
+                            {
+                                clipActive = false;
+                                if (jumpToClimb && jumpTargetHwnd != IntPtr.Zero)
+                                {
+                                    NativeMethods.RECT cr;
+                                    if (NativeMethods.GetWindowBounds(jumpTargetHwnd, out cr))
+                                    {
+                                        currentRoomHwnd = jumpTargetHwnd;
+                                        ridingHwnd = jumpTargetHwnd;
+                                        ridingRect = cr.ToRectangle();
+                                        roomVisitTimer = (float)rng.Next(20, 44);
+                                        climbSide = jumpClimbSide;
+                                        climbEdgeX = climbSide < 0 ? ridingRect.Left - 8f * settings.Scale : ridingRect.Right + 8f * settings.Scale;
+                                        catX = climbEdgeX;
+                                        climbTargetY = ridingRect.Top;
+                                        climbSubPhase = 0;
+                                        climbCycle = 0f;
+                                        facing = climbSide < 0 ? 1 : -1;
+                                        SwitchState(CatState.Climb, 9f);
+                                        break;
+                                    }
+                                }
+                                if (jumpToWindow && jumpTargetHwnd != IntPtr.Zero)
+                                {
+                                    NativeMethods.RECT jr;
+                                    if (NativeMethods.GetWindowBounds(jumpTargetHwnd, out jr))
+                                    {
+                                        currentRoomHwnd = jumpTargetHwnd;
+                                        ridingHwnd = jumpTargetHwnd;
+                                        ridingRect = jr.ToRectangle();
+                                        roomVisitTimer = (float)rng.Next(20, 44);
+                                        catY = ridingRect.Top;
+                                        isPerchedOnIcon = false;
+                                        SwitchState(afterJumpState, (float)rng.Next(5, 14));
+                                        break;
+                                    }
+                                }
+
+                                currentRoomHwnd = IntPtr.Zero;
+                                ridingHwnd = IntPtr.Zero;
+                                if (approachGoal == ApproachGoal.BatIconTarget || approachGoal == ApproachGoal.HopToTarget)
+                                {
+                                    if (HandleApproachArrival()) break;
+                                }
+                                SwitchState(afterJumpState, (float)rng.Next(4, 12));
+                            }
+                        }
                     }
                     break;
 
                 case CatState.Fall:
-                    vy += 900f * dt;
+                    vy += 980f * dt;
                     catX += vx * dt;
                     catY += vy * dt;
                     vx *= 0.985f;
                     if (catX < vScreen.Left + 24) { catX = vScreen.Left + 24; vx = Math.Abs(vx) * 0.5f; }
                     if (catX > vScreen.Right - 24) { catX = vScreen.Right - 24; vx = -Math.Abs(vx) * 0.5f; }
 
-                    // Catch a window ledge on the way down?
                     if (vy > 0)
                     {
                         WindowRoom ledge = FindWindowLedgeBelow(catX, catY);
@@ -2222,10 +3105,13 @@ namespace MarmaladeDesktopCat
                         {
                             catY = ledge.Rect.Top;
                             vy = 0; vx = 0;
+                            currentRoomHwnd = ledge.Hwnd;
                             ridingHwnd = ledge.Hwnd;
                             ridingRect = ledge.Rect;
+                            roomVisitTimer = (float)rng.Next(18, 40);
+                            isPerchedOnIcon = false;
                             squashX = 1.28f; squashY = 0.74f;
-                            SwitchState(CatState.Sit, 2.0f);
+                            SwitchState(CatState.Sit, 4.0f);
                             break;
                         }
                     }
@@ -2234,27 +3120,87 @@ namespace MarmaladeDesktopCat
                     {
                         catY = floorY;
                         vy = 0; vx = 0;
+                        currentRoomHwnd = IntPtr.Zero;
                         ridingHwnd = IntPtr.Zero;
+                        isPerchedOnIcon = false;
                         squashX = 1.3f; squashY = 0.72f;
-                        SwitchState(CatState.Sit, 1.8f);
+                        SwitchState(CatState.Sit, 3.5f);
                     }
                     break;
 
                 case CatState.Climb:
                     {
-                        float speed = 95f * settings.Scale;
-                        catX = climbEdgeX;
-                        catY -= speed * dt;
-                        walkDist += speed * dt;
-                        if (catY <= climbTargetY)
+                        if (currentRoomHwnd == IntPtr.Zero) { SwitchState(CatState.Fall, 4f); break; }
+
+                        if (climbSubPhase == 0)
                         {
-                            catY = climbTargetY;
-                            // Step cleanly onto top of window!
-                            catX = climbSide < 0 ? (ridingRect.Left + 34) : (ridingRect.Right - 34);
+                            // Paw-over-paw alternating pull with tiny grip pause (~80ms)
+                            climbCycle += dt * 3.0f;
+                            float halfFrac = (climbCycle * 2f) % 1f;
+                            catX = climbEdgeX;
                             facing = climbSide < 0 ? 1 : -1;
-                            squashX = 1.16f; squashY = 0.86f;
-                            SwitchState(CatState.Walk, 3.0f);
-                            PickWalkTargetOnCurrentSurface();
+
+                            if (halfFrac < 0.68f)
+                            {
+                                float pullSpeed = 148f * settings.Scale;
+                                catY -= pullSpeed * dt;
+                                climbParticleAccum += dt;
+                                if (climbParticleAccum >= 0.42f)
+                                {
+                                    climbParticleAccum = 0f;
+                                    fx.AddParticle(ParticleKind.Shard, climbEdgeX, catY - 24f * settings.Scale, -climbSide * 18f, 22f, 0.35f, 2.5f, Color.FromArgb(245, 225, 195));
+                                }
+                            }
+
+                            if (catY <= climbTargetY + 14f * settings.Scale)
+                            {
+                                climbSubPhase = 1;
+                                climbMantleT = 0f;
+                            }
+                        }
+                        else if (climbSubPhase == 1)
+                        {
+                            // Top-corner mantle / pull-over (~0.35s)
+                            climbMantleT += dt / 0.35f;
+                            float endX = climbSide < 0 ? (ridingRect.Left + 28f * settings.Scale) : (ridingRect.Right - 28f * settings.Scale);
+                            float t = Clamp(climbMantleT, 0f, 1f);
+                            catX = climbEdgeX + (endX - climbEdgeX) * t;
+                            catY = (climbTargetY + 14f * settings.Scale) * (1f - t) + climbTargetY * t;
+                            if (climbMantleT >= 1f)
+                            {
+                                catX = endX;
+                                catY = climbTargetY;
+                                facing = climbSide < 0 ? 1 : -1;
+                                squashX = 1.16f; squashY = 0.86f;
+                                SwitchState(CatState.Sit, (float)rng.Next(4, 10));
+                            }
+                        }
+                        else
+                        {
+                            // Climb down the window side edge, then drop/hop gracefully onto floor
+                            climbCycle += dt * 2.8f;
+                            float halfFrac = (climbCycle * 2f) % 1f;
+                            catX = climbEdgeX;
+                            facing = climbSide < 0 ? 1 : -1;
+                            if (halfFrac < 0.7f)
+                            {
+                                catY += 135f * settings.Scale * dt;
+                            }
+                            if (catY >= climbTargetY)
+                            {
+                                catY = climbTargetY;
+                                currentRoomHwnd = IntPtr.Zero;
+                                ridingHwnd = IntPtr.Zero;
+                                if (Math.Abs(floorY - catY) < 28f * settings.Scale)
+                                {
+                                    catY = floorY;
+                                    SwitchState(CatState.Sit, 4f);
+                                }
+                                else
+                                {
+                                    BeginJumpTo(Clamp(catX - climbSide * 24f * settings.Scale, wa.Left + 36, wa.Right - 36), floorY, false, IntPtr.Zero, CatState.Sit, false, 0);
+                                }
+                            }
                         }
                     }
                     break;
@@ -2267,7 +3213,7 @@ namespace MarmaladeDesktopCat
                         int side = facing > 0 ? 1 : -1;
                         float sx = catX + side * 24f * settings.Scale;
                         float sy = catY - 38f * settings.Scale;
-                        fx.AddScratch(sx, sy, true, side);
+                        fx.AddScratch(sx, sy, true, side, currentRoomHwnd);
                     }
                     if (stateTimer <= 0f)
                     {
@@ -2284,16 +3230,37 @@ namespace MarmaladeDesktopCat
                             catX += enterSpeed * dt;
                             if (catX > clipEdge + 48f * settings.Scale) EnterHiddenRoom();
                         }
-                        else
+                        else if (clipSide == 2)
                         {
                             catX -= enterSpeed * dt;
                             if (catX < clipEdge - 48f * settings.Scale) EnterHiddenRoom();
+                        }
+                        else if (clipSide == 3)
+                        {
+                            catY += enterSpeed * dt;
+                            if (catY > clipEdge + 54f * settings.Scale) EnterHiddenRoom();
+                        }
+                        else
+                        {
+                            catY -= enterSpeed * dt;
+                            if (catY < clipEdge - 54f * settings.Scale) EnterHiddenRoom();
                         }
                     }
                     break;
 
                 case CatState.Hidden:
-                    if (stateTimer <= 0f) BeginPeekFromAnotherRoom();
+                    if (stateTimer <= 0f)
+                    {
+                        if (exitToHomePending)
+                        {
+                            exitToHomePending = false;
+                            BeginPeekAtHome();
+                        }
+                        else
+                        {
+                            BeginPeekFromAnotherRoom();
+                        }
+                    }
                     break;
 
                 case CatState.Peek:
@@ -2301,10 +3268,10 @@ namespace MarmaladeDesktopCat
                         float peekDist = 4f * settings.Scale;
                         if (peekPhase == 0)
                         {
-                            // Slide head out from edge
                             if (clipSide == 2) catX += (clipEdge + peekDist - catX) * Math.Min(1f, dt * 6f);
                             else if (clipSide == 1) catX += (clipEdge - peekDist - catX) * Math.Min(1f, dt * 6f);
                             else if (clipSide == 3) catY += (clipEdge + 18f * settings.Scale - catY) * Math.Min(1f, dt * 6f);
+                            else if (clipSide == 4) catY += (clipEdge + 36f * settings.Scale - catY) * Math.Min(1f, dt * 6f);
                             if (stateTimer <= 0f)
                             {
                                 peekPhase = 1;
@@ -2313,38 +3280,65 @@ namespace MarmaladeDesktopCat
                         }
                         else
                         {
-                            // Pop out cleanly into the room!
                             clipActive = false;
-                            if (clipSide == 3)
-                            {
-                                catY = clipEdge;
-                                SwitchState(CatState.Walk, 3.5f);
-                                PickWalkTargetOnCurrentSurface();
-                            }
-                            else if (portalHwnd != IntPtr.Zero)
+                            if (portalHwnd != IntPtr.Zero)
                             {
                                 NativeMethods.RECT pr;
                                 if (NativeMethods.GetWindowBounds(portalHwnd, out pr))
                                 {
+                                    currentRoomHwnd = portalHwnd;
                                     ridingHwnd = portalHwnd;
                                     ridingRect = pr.ToRectangle();
-                                    catX = clipSide == 2 ? pr.Right - 36 : pr.Left + 36;
-                                    facing = clipSide == 2 ? -1 : 1;
-                                    catY = pr.Top;
-                                    squashX = 1.15f; squashY = 0.85f;
-                                    SwitchState(CatState.Sit, 1.8f);
+                                    WindowRoom wr = FindRoomByHwnd(portalHwnd);
+                                    bool canPerchTop = (wr != null && wr.IsSmallRoom && wr.HasHeadroom);
+
+                                    if (clipSide == 3 && portalEdgeKind == 2 && canPerchTop)
+                                    {
+                                        catY = pr.Top;
+                                        SwitchState(CatState.Walk, 5.0f);
+                                        PickWalkTargetOnCurrentSurface();
+                                    }
+                                    else if (clipSide == 3 && portalEdgeKind == 3)
+                                    {
+                                        // Pulled up over bottom edge onto bottom border inside window
+                                        catY = Math.Min(wa.Bottom, pr.Bottom - 2f);
+                                        squashX = 1.15f; squashY = 0.85f;
+                                        SwitchState(CatState.Sit, 4.5f);
+                                    }
+                                    else if (clipSide == 4)
+                                    {
+                                        // Peeking down from top border of large window -> hop cleanly to bottom border of room
+                                        float destY = Math.Min(wa.Bottom, pr.Bottom - 2f);
+                                        BeginJumpTo(Clamp(catX, pr.Left + 36, pr.Right - 36), destY, false, IntPtr.Zero, CatState.Sit, false, 0);
+                                        // Reattach room ownership on jump end via jumpTargetHwnd? Keep in room:
+                                        currentRoomHwnd = portalHwnd;
+                                        ridingHwnd = portalHwnd;
+                                        jumpToWindow = false;
+                                    }
+                                    else
+                                    {
+                                        catX = clipSide == 2 ? pr.Left + 36 : pr.Right - 36;
+                                        facing = clipSide == 2 ? 1 : -1;
+                                        catY = canPerchTop ? pr.Top : Math.Min(wa.Bottom, pr.Bottom - 2f);
+                                        squashX = 1.15f; squashY = 0.85f;
+                                        SwitchState(CatState.Sit, 4.0f);
+                                    }
                                 }
                                 else
                                 {
+                                    currentRoomHwnd = IntPtr.Zero;
+                                    ridingHwnd = IntPtr.Zero;
                                     SwitchState(CatState.Fall, 4f);
                                 }
                             }
                             else
                             {
+                                currentRoomHwnd = IntPtr.Zero;
+                                ridingHwnd = IntPtr.Zero;
                                 catX = clipSide == 2 ? wa.Left + 36 : wa.Right - 36;
                                 facing = clipSide == 2 ? 1 : -1;
                                 catY = floorY;
-                                SwitchState(CatState.Walk, 3.5f);
+                                SwitchState(CatState.Walk, 5.0f);
                                 PickWalkTargetOnCurrentSurface();
                             }
                         }
@@ -2359,47 +3353,87 @@ namespace MarmaladeDesktopCat
                             if (stateTimer <= 0f)
                             {
                                 chaseWiggling = false;
-                                stateTimer = 3.8f;
+                                if (isCursorFollowing)
+                                {
+                                    isCursorFollowing = false;
+                                    SwitchState(CatState.Walk, cursorFollowTimer);
+                                    break;
+                                }
+                                // Pounce toward cursor with a real ballistic jump!
+                                float pounceFloor = GetCurrentSurfaceFloorY();
+                                float landX = Clamp(cp.X, wa.Left + 28, wa.Right - 28);
+                                float landY = pounceFloor;
+                                WindowRoom winTarget = null;
+                                bool toWin = false;
+
+                                if (currentRoomHwnd != IntPtr.Zero)
+                                {
+                                    landX = Clamp(cp.X, ridingRect.Left + 22, ridingRect.Right - 22);
+                                    winTarget = FindRoomByHwnd(currentRoomHwnd);
+                                    toWin = (winTarget != null && Math.Abs(landY - winTarget.Rect.Top) < 12);
+                                }
+                                else
+                                {
+                                    // Check if cursor is over a reachable icon or small window roof!
+                                    DesktopIconInfo ic = FindIconNearPoint(cp.X, cp.Y, 72f);
+                                    if (ic != null && Math.Abs(ic.ScreenPos.X + 28 - catX) <= 300f * settings.Scale &&
+                                        catY - (ic.ScreenPos.Y + 6) <= 240f * settings.Scale)
+                                    {
+                                        landX = ic.ScreenPos.X + 28f;
+                                        landY = ic.ScreenPos.Y + 6f;
+                                        targetIcon = ic;
+                                        isPerchedOnIcon = true;
+                                    }
+                                    else
+                                    {
+                                        for (int i = 0; i < rooms.Count; i++)
+                                        {
+                                            WindowRoom wr = rooms[i];
+                                            if (wr.IsClimbable && cp.X >= wr.Rect.Left + 16 && cp.X <= wr.Rect.Right - 16 &&
+                                                Math.Abs(cp.Y - wr.Rect.Top) < 70f &&
+                                                Math.Abs(cp.X - catX) <= 300f * settings.Scale &&
+                                                catY - wr.Rect.Top <= 240f * settings.Scale)
+                                            {
+                                                landX = cp.X;
+                                                landY = wr.Rect.Top;
+                                                winTarget = wr;
+                                                toWin = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                BeginJumpTo(landX, landY, toWin, winTarget != null ? winTarget.Hwnd : IntPtr.Zero, CatState.Sit, false, 0);
                             }
                             break;
                         }
-                        float dx = cp.X - catX;
-                        facing = dx >= 0 ? 1 : -1;
-                        float dist = Math.Abs(dx);
-                        if (dist > 28f)
+                        if (stateTimer <= 0f) SwitchState(CatState.Sit, 3.0f);
+                    }
+                    break;
+
+                case CatState.SwatCursor:
+                    {
+                        facing = cp.X >= catX ? 1 : -1;
+                        if (pawCooldown <= 0f && Dist(cp.X, cp.Y, catX + facing * 14f * settings.Scale, catY - 46f * settings.Scale) < 62f * settings.Scale)
                         {
-                            float spd = 250f * settings.Scale;
-                            catX += facing * spd * dt;
-                            walkDist += spd * dt * 1.4f;
-                        }
-                        else if (Math.Abs(cp.Y - (catY - 24f)) < 50f && pawCooldown <= 0f)
-                        {
-                            pawCooldown = 0.85f;
-                            squashX = 1.18f; squashY = 0.85f;
-                            fx.AddParticle(ParticleKind.Exclaim, cp.X, cp.Y - 14, rng.Next(-20, 21), -40, 0.5f, 10, Color.FromArgb(255, 200, 50));
+                            pawCooldown = 0.75f;
+                            squashX = 1.15f; squashY = 0.86f;
+                            fx.AddParticle(ParticleKind.Exclaim, cp.X, cp.Y - 12, rng.Next(-18, 19), -32, 0.55f, 10, Color.FromArgb(255, 200, 50));
                             if (settings.SoundEnabled) CatAudio.PlaySqueak();
                         }
-                        catX = Clamp(catX, wa.Left + 24, wa.Right - 24);
-                        if (stateTimer <= 0f) SwitchState(CatState.Sit, 2.0f);
+                        if (stateTimer <= 0f) SwitchState(CatState.Sit, 4.0f);
                     }
                     break;
 
                 case CatState.BatIcon:
                     {
                         if (targetIcon == null) { ChooseNextBehavior(); break; }
-                        float dx = (targetIcon.ScreenPos.X + 28) - catX;
-                        facing = dx >= 0 ? 1 : -1;
-                        if (Math.Abs(dx) > 22f)
+                        // Swat playfully from icon perch (already landed via ballistic jump!)
+                        facing = (targetIcon.ScreenPos.X + 28 >= catX) ? 1 : -1;
+                        if (stateTimer <= 0.55f && pawCooldown <= 0f)
                         {
-                            float spd = 110f * settings.Scale;
-                            catX += facing * spd * dt;
-                            walkDist += spd * dt;
-                            if (Math.Abs(catY - (targetIcon.ScreenPos.Y + 56)) > 40)
-                                catY += ((targetIcon.ScreenPos.Y + 56) - catY) * Math.Min(1f, dt * 4f);
-                        }
-                        else
-                        {
-                            // Swat the desktop icon playfully!
+                            pawCooldown = 1.5f;
                             int pushDir = rng.Next(2) == 0 ? -1 : 1;
                             if (settings.MischiefMode)
                             {
@@ -2408,13 +3442,16 @@ namespace MarmaladeDesktopCat
                             fx.AddParticle(ParticleKind.Question, targetIcon.ScreenPos.X + 32, targetIcon.ScreenPos.Y, pushDir * 14, -30, 0.85f, 11, Color.FromArgb(255, 205, 80));
                             squashX = 1.2f; squashY = 0.82f;
                             if (settings.SoundEnabled) CatAudio.PlaySqueak();
-                            targetIcon = null;
-                            SwitchState(CatState.Fall, 3f);
                         }
                         if (stateTimer <= 0f)
                         {
                             targetIcon = null;
-                            SwitchState(CatState.Fall, 3f);
+                            isPerchedOnIcon = false;
+                            // Jump playfully back down or sit on icon
+                            if (rng.NextDouble() < 0.65)
+                                BeginJumpTo(Clamp(catX + rng.Next(-90, 91), wa.Left + 36, wa.Right - 36), wa.Bottom, false, IntPtr.Zero, CatState.Sit, false, 0);
+                            else
+                                SwitchState(CatState.Sit, (float)rng.Next(6, 14));
                         }
                     }
                     break;
@@ -2425,17 +3462,20 @@ namespace MarmaladeDesktopCat
                         NativeMethods.GetNotificationBellArea(out bell);
                         float goalX = bell.Left + bell.Width * 0.42f;
                         catY = floorY;
+                        currentRoomHwnd = IntPtr.Zero;
                         ridingHwnd = IntPtr.Zero;
                         float dx = goalX - catX;
                         if (Math.Abs(dx) > 12f && bellActionDone == 0f)
                         {
                             facing = dx >= 0 ? 1 : -1;
                             float spd = 105f * settings.Scale;
-                            catX += facing * spd * dt;
+                            vx = facing * spd;
+                            catX += vx * dt;
                             walkDist += spd * dt;
                         }
                         else if (bellActionDone == 0f)
                         {
+                            vx = 0f;
                             bellActionDone = 1f;
                             stateTimer = 1.4f;
                             facing = 1;
@@ -2452,14 +3492,14 @@ namespace MarmaladeDesktopCat
                         {
                             bellActionDone = 0f;
                             facing = -1;
-                            SwitchState(CatState.Run, 1.4f); // Sneaky run away after ringing the bell!
+                            SwitchState(CatState.Run, 1.4f);
                         }
                     }
                     break;
 
                 case CatState.PushMug:
                     {
-                        if (!fx.Mug.Active || ridingHwnd == IntPtr.Zero)
+                        if (!fx.Mug.Active || currentRoomHwnd == IntPtr.Zero)
                         {
                             ChooseNextBehavior();
                             break;
@@ -2469,11 +3509,13 @@ namespace MarmaladeDesktopCat
                         if (mugPushProgress == 0f && Math.Abs(dx) > 10f)
                         {
                             facing = dx >= 0 ? 1 : -1;
-                            catX += facing * 85f * settings.Scale * dt;
+                            vx = facing * 85f * settings.Scale;
+                            catX += vx * dt;
                             walkDist += 85f * settings.Scale * dt;
                         }
                         else
                         {
+                            vx = 0f;
                             facing = 1;
                             mugPushProgress += dt;
                             if (mugPushProgress > 0.6f && !fx.Mug.Falling)
@@ -2493,7 +3535,7 @@ namespace MarmaladeDesktopCat
                             if (fx.Mug.Falling || stateTimer <= 0f)
                             {
                                 mugPushProgress = 0f;
-                                SwitchState(CatState.Sit, 2.0f);
+                                SwitchState(CatState.Sit, 4.0f);
                             }
                         }
                     }
@@ -2507,11 +3549,13 @@ namespace MarmaladeDesktopCat
                         if (Math.Abs(dx) > 28f)
                         {
                             float spd = 210f * settings.Scale;
-                            catX += facing * spd * dt;
+                            vx = facing * spd;
+                            catX += vx * dt;
                             walkDist += spd * dt * 1.3f;
                         }
                         else if (Math.Abs(fx.Yarn.Y - (catY - 12)) < 45f && pawCooldown <= 0f)
                         {
+                            vx = 0f;
                             pawCooldown = 0.65f;
                             fx.Yarn.Vx = facing * rng.Next(200, 320);
                             fx.Yarn.Vy = -rng.Next(180, 260);
@@ -2520,26 +3564,30 @@ namespace MarmaladeDesktopCat
                         }
                         if (stateTimer <= 0f)
                         {
+                            vx = 0f;
                             fx.Yarn.Active = false;
-                            SwitchState(CatState.Sit, 2.2f);
+                            SwitchState(CatState.Sit, 4.0f);
                         }
                     }
                     break;
 
                 case CatState.ChaseLaser:
                     {
-                        if (!fx.LaserActive) { SwitchState(CatState.Sit, 2.0f); break; }
+                        if (!fx.LaserActive) { vx = 0f; SwitchState(CatState.Sit, 3.0f); break; }
                         float dx = fx.LaserX - catX;
                         facing = dx >= 0 ? 1 : -1;
                         float spd = 290f * settings.Scale;
                         if (Math.Abs(dx) > 12f)
                         {
-                            catX += facing * spd * dt;
+                            vx = facing * spd;
+                            catX += vx * dt;
                             walkDist += spd * dt * 1.7f;
                         }
+                        else vx = 0f;
+
                         if (fx.LaserY < catY - 70 && Math.Abs(dx) < 85 && stateTimer > 0.5f)
                         {
-                            BeginJumpTo(fx.LaserX, Math.Min(floorY, fx.LaserY + 24), false, IntPtr.Zero);
+                            BeginJumpTo(fx.LaserX, Math.Min(floorY, fx.LaserY + 24), false, IntPtr.Zero, CatState.ChaseLaser, false, 0);
                             stateTimer = 0.4f;
                         }
                     }
@@ -2554,11 +3602,13 @@ namespace MarmaladeDesktopCat
                         if (Math.Abs(dx) > 18f)
                         {
                             float spd = 190f * settings.Scale;
-                            catX += facing * spd * dt;
+                            vx = facing * spd;
+                            catX += vx * dt;
                             walkDist += spd * dt * 1.3f;
                         }
                         else if (fx.Fish.Landed)
                         {
+                            vx = 0f;
                             fx.Fish.Active = false;
                             mood = Math.Min(100, mood + 20);
                             energy = Math.Min(100, energy + 15);
@@ -2566,12 +3616,353 @@ namespace MarmaladeDesktopCat
                             fx.AddParticle(ParticleKind.Heart, catX, catY - 56 * settings.Scale, 0, -34, 1.3f, 12, Color.FromArgb(255, 96, 134));
                             fx.AddParticle(ParticleKind.Heart, catX + 14, catY - 46 * settings.Scale, 14, -26, 1.1f, 9, Color.FromArgb(255, 130, 160));
                             if (settings.SoundEnabled) CatAudio.PlayPurr();
-                            SwitchState(CatState.Groom, 3.2f);
+                            SwitchState(CatState.Groom, 5.2f);
                         }
-                        if (stateTimer <= 0f) { fx.Fish.Active = false; ChooseNextBehavior(); }
+                        if (stateTimer <= 0f) { vx = 0f; fx.Fish.Active = false; ChooseNextBehavior(); }
                     }
                     break;
             }
+        }
+
+        private bool HandleApproachArrival()
+        {
+            if (approachGoal == ApproachGoal.None) return false;
+            float s = settings.Scale;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+
+            if (approachGoal == ApproachGoal.ClimbWindowSide)
+            {
+                WindowRoom wr = FindRoomByHwnd(approachHwnd);
+                approachGoal = ApproachGoal.None;
+                if (wr == null || !wr.IsClimbable) return false;
+                float edgeX = approachSide < 0 ? wr.Rect.Left - 8f * s : wr.Rect.Right + 8f * s;
+                float grabY = Clamp(wr.Rect.Bottom - 26f * s, wr.Rect.Top + 42f * s, wr.Rect.Bottom - 16f * s);
+                if (Math.Abs(catY - grabY) <= 34f * s && Math.Abs(catX - edgeX) <= 30f * s)
+                {
+                    currentRoomHwnd = wr.Hwnd;
+                    ridingHwnd = wr.Hwnd;
+                    ridingRect = wr.Rect;
+                    roomVisitTimer = (float)rng.Next(20, 44);
+                    climbSide = approachSide;
+                    climbEdgeX = edgeX;
+                    climbTargetY = wr.Rect.Top;
+                    climbSubPhase = 0;
+                    climbCycle = 0f;
+                    catX = climbEdgeX;
+                    catY = grabY;
+                    facing = climbSide < 0 ? 1 : -1;
+                    SwitchState(CatState.Climb, 9f);
+                    return true;
+                }
+                else if (Math.Abs(catX - edgeX) <= 260f * s && catY - grabY <= 240f * s)
+                {
+                    BeginJumpTo(edgeX, grabY, false, wr.Hwnd, CatState.Climb, true, approachSide);
+                    return true;
+                }
+                return false;
+            }
+            else if (approachGoal == ApproachGoal.BatIconTarget || approachGoal == ApproachGoal.HopToTarget)
+            {
+                float gx = hopGoalX;
+                float gy = hopGoalY;
+                bool isBat = (approachGoal == ApproachGoal.BatIconTarget);
+
+                float sx, sy;
+                bool finalStep;
+                IntPtr stepWin;
+                if (PlanJumpStepToward(gx, gy, out sx, out sy, out finalStep, out stepWin))
+                {
+                    if (finalStep) approachGoal = ApproachGoal.None;
+                    CatState nextSt = (finalStep && isBat) ? CatState.BatIcon : CatState.Sit;
+                    BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, nextSt, false, 0);
+                    return true;
+                }
+                approachGoal = ApproachGoal.None;
+                return false;
+            }
+            else if (approachGoal == ApproachGoal.EnterWindowEdge)
+            {
+                WindowRoom wr = FindRoomByHwnd(approachHwnd);
+                approachGoal = ApproachGoal.None;
+                if (wr == null) return false;
+                BeginEnterWindowEdge(wr.Hwnd, wr.Rect, approachSide < 0 ? 1 : 2, false);
+                return true;
+            }
+            return false;
+        }
+
+        private bool PlanJumpStepToward(float gx, float gy, out float stepX, out float stepY, out bool finalStep, out IntPtr stepWin)
+        {
+            float s = settings.Scale;
+            float maxUp = 240f * s;
+            float maxHoriz = 300f * s;
+            stepWin = IntPtr.Zero;
+
+            if (catY - gy <= maxUp && Math.Abs(gx - catX) <= maxHoriz)
+            {
+                stepX = gx;
+                stepY = gy;
+                finalStep = true;
+                return true;
+            }
+
+            // Search reachable stepping-stone platforms (desktop icons & climbable windows)
+            float bestScore = float.MaxValue;
+            float bx = 0f, by = 0f;
+            IntPtr bWin = IntPtr.Zero;
+            bool found = false;
+
+            for (int i = 0; i < cachedIcons.Count; i++)
+            {
+                DesktopIconInfo ic = cachedIcons[i];
+                float px = ic.ScreenPos.X + 28f;
+                float py = ic.ScreenPos.Y + 6f;
+                if (Dist(px, py, catX, catY) < 28f) continue;
+                if (catY - py > maxUp || Math.Abs(px - catX) > maxHoriz) continue;
+                if (gy < catY && py >= catY - 14f) continue; // must gain height when climbing up
+
+                float remDist = Dist(px, py, gx, gy);
+                if (remDist < bestScore)
+                {
+                    bestScore = remDist;
+                    bx = px; by = py; bWin = IntPtr.Zero;
+                    found = true;
+                }
+            }
+
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                WindowRoom wr = rooms[i];
+                if (!wr.IsClimbable) continue;
+                float px = Clamp(gx, wr.Rect.Left + 26f, wr.Rect.Right - 26f);
+                float py = wr.Rect.Top;
+                if (Dist(px, py, catX, catY) < 28f) continue;
+                if (catY - py > maxUp || Math.Abs(px - catX) > maxHoriz) continue;
+                if (gy < catY && py >= catY - 14f) continue;
+
+                float remDist = Dist(px, py, gx, gy);
+                if (remDist < bestScore)
+                {
+                    bestScore = remDist;
+                    bx = px; by = py; bWin = wr.Hwnd;
+                    found = true;
+                }
+            }
+
+            stepX = bx;
+            stepY = by;
+            stepWin = bWin;
+            finalStep = false;
+            return found;
+        }
+
+        private DesktopIconInfo FindIconNearPoint(float x, float y, float maxRadius)
+        {
+            DesktopIconInfo best = null;
+            float bestD = maxRadius;
+            for (int i = 0; i < cachedIcons.Count; i++)
+            {
+                float d = Dist(x, y, cachedIcons[i].ScreenPos.X + 28f, cachedIcons[i].ScreenPos.Y + 24f);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = cachedIcons[i];
+                }
+            }
+            return best;
+        }
+
+        private WindowRoom FindNearestRoomForEscape()
+        {
+            WindowRoom best = null;
+            float bestD = 320f * settings.Scale;
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                float cx = (rooms[i].Rect.Left + rooms[i].Rect.Right) * 0.5f;
+                float d = Dist(catX, catY, cx, rooms[i].Rect.Top);
+                if (d < bestD) { bestD = d; best = rooms[i]; }
+            }
+            return best;
+        }
+
+        private bool TryStartVerticalCursorPursuit(NativeMethods.POINT cp)
+        {
+            float s = settings.Scale;
+            // Is cursor resting above an icon?
+            DesktopIconInfo ic = FindIconNearPoint(cp.X, cp.Y, 64f);
+            if (ic != null && currentRoomHwnd == IntPtr.Zero && ic.ScreenPos.Y + 6f < catY - 30f * s)
+            {
+                float ix = ic.ScreenPos.X + 28f;
+                float iy = ic.ScreenPos.Y + 6f;
+                if (catY - iy <= 240f * s && Math.Abs(ix - catX) <= 300f * s)
+                {
+                    targetIcon = ic;
+                    isPerchedOnIcon = true;
+                    BeginJumpTo(ix, iy, false, IntPtr.Zero, CatState.SwatCursor, false, 0);
+                    return true;
+                }
+                else
+                {
+                    float sx, sy;
+                    bool finalStep;
+                    IntPtr stepWin;
+                    if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                    {
+                        approachGoal = ApproachGoal.HopToTarget;
+                        hopGoalX = ix; hopGoalY = iy;
+                        BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, CatState.Sit, false, 0);
+                        return true;
+                    }
+                }
+            }
+
+            // Is cursor above or on a climbable small window?
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                WindowRoom wr = rooms[i];
+                if (!wr.IsClimbable) continue;
+                if (cp.X >= wr.Rect.Left - 20 && cp.X <= wr.Rect.Right + 20 &&
+                    cp.Y >= wr.Rect.Top - 55 && cp.Y <= wr.Rect.Bottom)
+                {
+                    if (currentRoomHwnd == IntPtr.Zero && wr.Rect.Top < catY - 40f * s)
+                    {
+                        return TryStartClimbWindow(wr);
+                    }
+                }
+            }
+            return false;
+        }
+
+        private bool TryStartClimbWindow(WindowRoom wr)
+        {
+            if (wr == null || !wr.IsClimbable) return false;
+            int side = 0;
+            if (wr.LeftUnoccluded && wr.RightUnoccluded)
+                side = (Math.Abs(catX - wr.Rect.Left) <= Math.Abs(catX - wr.Rect.Right)) ? -1 : 1;
+            else if (wr.LeftUnoccluded) side = -1;
+            else if (wr.RightUnoccluded) side = 1;
+            else return false;
+
+            float s = settings.Scale;
+            float edgeX = side < 0 ? wr.Rect.Left - 8f * s : wr.Rect.Right + 8f * s;
+            float grabY = Clamp(wr.Rect.Bottom - 26f * s, wr.Rect.Top + 42f * s, wr.Rect.Bottom - 16f * s);
+            float walkTarget = Clamp(edgeX, Screen.PrimaryScreen.WorkingArea.Left + 24, Screen.PrimaryScreen.WorkingArea.Right - 24);
+
+            // Walk first to the base/jump launch spot rather than teleporting!
+            approachGoal = ApproachGoal.ClimbWindowSide;
+            approachHwnd = wr.Hwnd;
+            approachSide = side;
+            if (Math.Abs(catX - walkTarget) <= 32f * s && Math.Abs(catY - grabY) <= 32f * s)
+            {
+                return HandleApproachArrival();
+            }
+            if (Math.Abs(catX - edgeX) <= 180f * s && catY - grabY <= 230f * s && Math.Abs(catY - grabY) > 36f * s)
+            {
+                approachGoal = ApproachGoal.None;
+                BeginJumpTo(edgeX, grabY, false, wr.Hwnd, CatState.Climb, true, side);
+                return true;
+            }
+            targetX = (Math.Abs(catX - walkTarget) > 150f * s) ? (walkTarget - Math.Sign(walkTarget - catX) * 110f * s) : walkTarget;
+            SwitchState(CatState.Walk, 6.0f);
+            return true;
+        }
+
+        private bool TryStartVisitWindow(WindowRoom wr)
+        {
+            if (wr == null) return false;
+            List<int> edges = new List<int>();
+            if (wr.LeftUnoccluded) edges.Add(0);
+            if (wr.RightUnoccluded) edges.Add(1);
+            if (wr.TopUnoccluded) edges.Add(2);
+            if (wr.BottomUnoccluded) edges.Add(3);
+            if (edges.Count == 0) return false;
+
+            int edge = edges[rng.Next(edges.Count)];
+            float s = settings.Scale;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+
+            portalHwnd = wr.Hwnd;
+            portalEdgeKind = edge;
+            currentRoomHwnd = wr.Hwnd;
+            ridingHwnd = wr.Hwnd;
+            ridingRect = wr.Rect;
+            roomVisitTimer = (float)rng.Next(20, 46);
+            peekPhase = 0;
+            clipActive = true;
+            isPerchedOnIcon = false;
+
+            if (edge == 0) // Left edge
+            {
+                clipSide = 2; clipEdge = wr.Rect.Left; facing = 1;
+                catX = wr.Rect.Left - 24f * s;
+                catY = wr.Rect.Top + rng.Next(56, Math.Max(66, wr.Rect.Height - 24));
+            }
+            else if (edge == 1) // Right edge
+            {
+                clipSide = 1; clipEdge = wr.Rect.Right; facing = -1;
+                catX = wr.Rect.Right + 24f * s;
+                catY = wr.Rect.Top + rng.Next(56, Math.Max(66, wr.Rect.Height - 24));
+            }
+            else if (edge == 2) // Top edge
+            {
+                if (wr.IsSmallRoom && wr.HasHeadroom)
+                {
+                    clipSide = 3; clipEdge = wr.Rect.Top; facing = rng.Next(2) == 0 ? 1 : -1;
+                    catX = wr.Rect.Left + rng.Next(45, Math.Max(55, wr.Rect.Width - 45));
+                    catY = wr.Rect.Top + 56f * s;
+                }
+                else
+                {
+                    clipSide = 4; clipEdge = wr.Rect.Top; facing = rng.Next(2) == 0 ? 1 : -1;
+                    catX = wr.Rect.Left + rng.Next(55, Math.Max(65, wr.Rect.Width - 55));
+                    catY = wr.Rect.Top - 4f * s;
+                }
+            }
+            else // Bottom edge
+            {
+                clipSide = 3; clipEdge = Math.Min(wa.Bottom, wr.Rect.Bottom); facing = rng.Next(2) == 0 ? 1 : -1;
+                catX = wr.Rect.Left + rng.Next(45, Math.Max(55, wr.Rect.Width - 45));
+                catY = clipEdge + 46f * s;
+            }
+
+            SwitchState(CatState.Peek, 2.0f);
+            return true;
+        }
+
+        private void BeginExitRoomToHome()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (currentRoomHwnd == IntPtr.Zero) return;
+
+            WindowRoom wr = FindRoomByHwnd(currentRoomHwnd);
+            // If perched on a small window roof, either climb down, jump to taskbar, or slip behind side edge
+            if (wr != null && wr.IsSmallRoom && Math.Abs(catY - wr.Rect.Top) < 14f)
+            {
+                double r = rng.NextDouble();
+                if (r < 0.35 && (wr.LeftUnoccluded || wr.RightUnoccluded))
+                {
+                    climbSide = wr.LeftUnoccluded ? -1 : 1;
+                    climbEdgeX = climbSide < 0 ? wr.Rect.Left - 8f * settings.Scale : wr.Rect.Right + 8f * settings.Scale;
+                    climbTargetY = Math.Min(wa.Bottom, wr.Rect.Bottom - 10f * settings.Scale);
+                    climbSubPhase = 2;
+                    climbCycle = 0f;
+                    catX = climbEdgeX;
+                    facing = climbSide < 0 ? 1 : -1;
+                    SwitchState(CatState.Climb, 8f);
+                    return;
+                }
+                else if (r < 0.72)
+                {
+                    float tx = Clamp(catX + rng.Next(-140, 141), wa.Left + 36, wa.Right - 36);
+                    currentRoomHwnd = IntPtr.Zero;
+                    ridingHwnd = IntPtr.Zero;
+                    BeginJumpTo(tx, wa.Bottom, false, IntPtr.Zero, CatState.Sit, false, 0);
+                    return;
+                }
+            }
+
+            int side = (Math.Abs(catX - ridingRect.Left) < Math.Abs(catX - ridingRect.Right)) ? 1 : 2;
+            BeginEnterWindowEdge(currentRoomHwnd, ridingRect, side, true);
         }
 
         private void SwitchState(CatState next, float duration)
@@ -2583,7 +3974,10 @@ namespace MarmaladeDesktopCat
         private void TriggerStartleAndFlee()
         {
             clipActive = false;
+            approachGoal = ApproachGoal.None;
+            currentRoomHwnd = IntPtr.Zero;
             ridingHwnd = IntPtr.Zero;
+            isPerchedOnIcon = false;
             vy = -120f;
             runAfterStartleTimer = 0.25f;
             squashX = 0.85f; squashY = 1.24f;
@@ -2601,30 +3995,42 @@ namespace MarmaladeDesktopCat
             SwitchState(CatState.Fall, 4f);
         }
 
-        private void BeginJumpTo(float ex, float ey, bool toWin, IntPtr targetWin)
+        private void BeginJumpTo(float ex, float ey, bool toWin, IntPtr targetWin, CatState afterJump, bool toClimb, int climbSideArg)
         {
             clipActive = false;
-            ridingHwnd = IntPtr.Zero;
+            if (!toWin && !toClimb && currentRoomHwnd != targetWin)
+            {
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+            }
             jumpStartX = catX;
             jumpStartY = catY;
             jumpEndX = ex;
             jumpEndY = ey;
+            jumpPhase = 0;
+            jumpPhaseTimer = (afterJump == CatState.ChaseLaser || afterJump == CatState.SwatCursor) ? 0.14f : 0.26f;
             jumpT = 0f;
-            float dist = Dist(catX, catY, ex, ey);
-            jumpDur = Clamp(dist / 360f, 0.38f, 0.92f);
+            jumpDur = 0.45f;
             jumpToWindow = toWin;
+            jumpToClimb = toClimb;
+            jumpClimbSide = climbSideArg;
             jumpTargetHwnd = targetWin;
-            squashX = 1.18f; squashY = 0.82f;
-            SwitchState(CatState.Jump, jumpDur + 0.2f);
+            afterJumpState = afterJump;
+            vx = 0f; vy = 0f;
+            squashX = 1.18f; squashY = 0.80f;
+            SwitchState(CatState.Jump, 3.0f);
         }
 
-        private void BeginEnterWindowEdge(IntPtr hwnd, Rectangle rect, int side)
+        private void BeginEnterWindowEdge(IntPtr hwnd, Rectangle rect, int side, bool exitHome)
         {
             portalHwnd = hwnd;
+            portalEdgeKind = (side == 1) ? 0 : 1;
+            currentRoomHwnd = hwnd;
             ridingHwnd = hwnd;
             ridingRect = rect;
+            exitToHomePending = exitHome;
             clipActive = true;
-            clipSide = side; // 1 = left edge, 2 = right edge
+            clipSide = side; // 1: hide X > clipEdge, 2: hide X < clipEdge
             clipEdge = (side == 1) ? rect.Left : rect.Right;
             facing = (side == 1) ? 1 : -1;
             catX = (side == 1) ? rect.Left - 38 * settings.Scale : rect.Right + 38 * settings.Scale;
@@ -2636,7 +4042,9 @@ namespace MarmaladeDesktopCat
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             portalHwnd = IntPtr.Zero;
+            currentRoomHwnd = IntPtr.Zero;
             ridingHwnd = IntPtr.Zero;
+            exitToHomePending = false;
             clipActive = true;
             clipSide = side;
             clipEdge = (side == 1) ? wa.Right : wa.Left;
@@ -2647,73 +4055,47 @@ namespace MarmaladeDesktopCat
         private void EnterHiddenRoom()
         {
             clipActive = false;
-            SwitchState(CatState.Hidden, (float)(1.8 + rng.NextDouble() * 3.0));
+            SwitchState(CatState.Hidden, (float)(1.4 + rng.NextDouble() * 2.2));
+        }
+
+        private void BeginPeekAtHome()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            peekPhase = 0;
+            portalHwnd = IntPtr.Zero;
+            currentRoomHwnd = IntPtr.Zero;
+            ridingHwnd = IntPtr.Zero;
+            int side = rng.Next(2) == 0 ? 1 : 2;
+            clipActive = true;
+            if (side == 1)
+            {
+                clipSide = 2; clipEdge = wa.Left; facing = 1;
+                catX = wa.Left - 24 * settings.Scale;
+            }
+            else
+            {
+                clipSide = 1; clipEdge = wa.Right; facing = -1;
+                catX = wa.Right + 24 * settings.Scale;
+            }
+            catY = wa.Bottom;
+            SwitchState(CatState.Peek, 2.0f);
         }
 
         private void BeginPeekFromAnotherRoom()
         {
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            peekPhase = 0;
-
-            if (rooms.Count > 0 && rng.NextDouble() < 0.72)
+            // Keep ~75-80% Desktop Home bias
+            if (rooms.Count > 0 && rng.NextDouble() < 0.25)
             {
                 WindowRoom target = rooms[rng.Next(rooms.Count)];
-                portalHwnd = target.Hwnd;
-                ridingHwnd = target.Hwnd;
-                ridingRect = target.Rect;
-                int choice = rng.Next(3);
-                if (choice == 0 && target.Rect.Left > wa.Left + 50)
-                {
-                    // Peek out from LEFT edge facing left
-                    clipActive = true; clipSide = 1; clipEdge = target.Rect.Left;
-                    facing = -1;
-                    catX = target.Rect.Left + 34f * settings.Scale;
-                    catY = target.Rect.Top + rng.Next(56, Math.Max(66, target.Rect.Height - 20));
-                }
-                else if (choice == 1 && target.Rect.Right < wa.Right - 50)
-                {
-                    // Peek out from RIGHT edge facing right
-                    clipActive = true; clipSide = 2; clipEdge = target.Rect.Right;
-                    facing = 1;
-                    catX = target.Rect.Right - 34f * settings.Scale;
-                    catY = target.Rect.Top + rng.Next(56, Math.Max(66, target.Rect.Height - 20));
-                }
-                else
-                {
-                    // Peek up over the TOP roof ledge!
-                    clipActive = true; clipSide = 3; clipEdge = target.Rect.Top;
-                    facing = rng.Next(2) == 0 ? 1 : -1;
-                    catX = target.Rect.Left + rng.Next(45, Math.Max(55, target.Rect.Width - 45));
-                    catY = target.Rect.Top + 56f * settings.Scale;
-                }
-                SwitchState(CatState.Peek, 2.0f);
+                if (TryStartVisitWindow(target)) return;
             }
-            else
-            {
-                // Peek from screen side!
-                portalHwnd = IntPtr.Zero;
-                ridingHwnd = IntPtr.Zero;
-                int side = rng.Next(2) == 0 ? 1 : 2;
-                clipActive = true;
-                if (side == 1)
-                {
-                    clipSide = 2; clipEdge = wa.Left; facing = 1;
-                    catX = wa.Left - 24 * settings.Scale;
-                }
-                else
-                {
-                    clipSide = 1; clipEdge = wa.Right; facing = -1;
-                    catX = wa.Right + 24 * settings.Scale;
-                }
-                catY = wa.Bottom - rng.Next(0, Math.Min(180, wa.Height / 3));
-                SwitchState(CatState.Peek, 2.0f);
-            }
+            BeginPeekAtHome();
         }
 
         private void PickWalkTargetOnCurrentSurface()
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            if (ridingHwnd != IntPtr.Zero)
+            if (currentRoomHwnd != IntPtr.Zero)
             {
                 targetX = ridingRect.Left + rng.Next(28, Math.Max(36, ridingRect.Width - 28));
             }
@@ -2729,6 +4111,7 @@ namespace MarmaladeDesktopCat
             int bestTop = int.MaxValue;
             for (int i = 0; i < rooms.Count; i++)
             {
+                if (!rooms[i].IsClimbable) continue;
                 Rectangle r = rooms[i].Rect;
                 if (x >= r.Left + 10 && x <= r.Right - 10 && r.Top >= y - 24 && r.Top < bestTop)
                 {
@@ -2739,158 +4122,315 @@ namespace MarmaladeDesktopCat
             return best;
         }
 
+        private void RecordAction(CatAction act)
+        {
+            lastChosenAction = act;
+            recentActions.Add(act);
+            if (recentActions.Count > 5) recentActions.RemoveAt(0);
+        }
+
+        private void SetCooldown(CatAction act, float minS, float maxS)
+        {
+            actionCooldowns[act] = minS + (float)rng.NextDouble() * (maxS - minS);
+        }
+
+        private float GetCooldown(CatAction act)
+        {
+            float v;
+            return actionCooldowns.TryGetValue(act, out v) ? v : 0f;
+        }
+
+        private float HistoryMultiplier(CatAction act)
+        {
+            if (recentActions.Count == 0) return 1.0f;
+            if (recentActions[recentActions.Count - 1] == act) return 0f; // Never repeat back-to-back!
+            for (int i = 0; i < recentActions.Count; i++)
+            {
+                if (recentActions[i] == act) return 0.08f;
+            }
+            return 1.0f;
+        }
+
         private void ChooseNextBehavior()
         {
             clipActive = false;
+            vx = 0f;
+            approachGoal = ApproachGoal.None;
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            bool onWindow = (ridingHwnd != IntPtr.Zero);
+            bool inWindow = (currentRoomHwnd != IntPtr.Zero);
 
-            // Tired? Nap!
-            if (energy < 24f)
+            // If visiting an app room and visit timer expired (or getting sleepy), head back to Desktop Home!
+            if (inWindow && (roomVisitTimer <= 0f || sleepiness > 76f))
             {
-                SwitchState(CatState.Sleep, (float)rng.Next(12, 24));
+                BeginExitRoomToHome();
                 return;
             }
 
-            // Mischief event when cooldown expires!
-            if (mischiefCooldown <= 0f)
+            // Occasional lazy hesitation pause: blink, flick tail, watch before acting
+            if (state != CatState.Idle && rng.NextDouble() < 0.16)
             {
-                mischiefCooldown = (float)rng.Next(42, 95);
-                double m = rng.NextDouble();
-                if (m < 0.34 && !onWindow)
+                SwitchState(CatState.Idle, (float)(2.5 + rng.NextDouble() * 3.5));
+                return;
+            }
+
+            NativeMethods.POINT cp;
+            NativeMethods.GetCursorPos(out cp);
+            float distCursor = Dist(cp.X, cp.Y, catX, catY - 24f * settings.Scale);
+
+            // Build Utility AI score table
+            Dictionary<CatAction, float> weights = new Dictionary<CatAction, float>();
+
+            // Resting & Sleep (~55-65% of idle life)
+            float sleepW = (sleepiness > 62f || energy < 30f) ? (3.5f + sleepiness * 0.08f) : (sleepiness * 0.03f);
+            if (inWindow) sleepW *= 0.25f;
+            if (settings.MoodPreset == 1) sleepW *= 1.5f;
+            weights[CatAction.Sleep] = sleepW;
+
+            float loafW = 2.4f + sleepiness * 0.03f;
+            weights[CatAction.Loaf] = loafW;
+            weights[CatAction.SitWatch] = 1.9f + curiosity * 0.02f;
+
+            // Quiet patrols & self-care
+            weights[CatAction.Patrol] = isPerchedOnIcon ? 0.2f : (1.5f + playfulness * 0.015f);
+            if (GetCooldown(CatAction.Groom) <= 0f) weights[CatAction.Groom] = 1.2f;
+            if (GetCooldown(CatAction.Stretch) <= 0f) weights[CatAction.Stretch] = 1.1f;
+            if (GetCooldown(CatAction.BellyRoll) <= 0f) weights[CatAction.BellyRoll] = 0.85f + mood * 0.008f;
+
+            // Cursor hunting & following
+            if (sleepiness < 78f)
+            {
+                weights[CatAction.CursorFollow] = (1.1f + curiosity * 0.035f) * (distCursor < 650f ? 1.3f : 0.7f);
+                weights[CatAction.StalkPounce] = (playfulness * 0.028f + curiosity * 0.022f) * (distCursor < 420f ? 1.4f : 0.5f);
+                if (distCursor < 115f && cp.Y < catY - 22f * settings.Scale)
+                    weights[CatAction.SwatCursor] = 2.6f + playfulness * 0.02f;
+            }
+
+            // Icon stepping-stone hopping (gentle, no nudging)
+            if (!inWindow && cachedIcons.Count > 0 && sleepiness < 75f)
+                weights[CatAction.HopIcons] = 1.1f + curiosity * 0.018f;
+
+            // Climbable small window & room visits (~20-25% away from home)
+            bool hasClimbable = false;
+            for (int i = 0; i < rooms.Count; i++) { if (rooms[i].IsClimbable && rooms[i].Hwnd != currentRoomHwnd) { hasClimbable = true; break; } }
+            if (!inWindow && hasClimbable && GetCooldown(CatAction.ClimbWindow) <= 0f && sleepiness < 70f)
+                weights[CatAction.ClimbWindow] = 0.9f + curiosity * 0.016f;
+            if (!inWindow && rooms.Count > 0 && GetCooldown(CatAction.VisitWindow) <= 0f && sleepiness < 70f)
+                weights[CatAction.VisitWindow] = 0.65f + curiosity * 0.012f;
+
+            // Rare Zoomies
+            if (GetCooldown(CatAction.Zoomies) <= 0f && energy > 55f && sleepiness < 50f)
+                weights[CatAction.Zoomies] = 0.45f + playfulness * 0.018f;
+
+            // Rare "Once in a While" Mischief (driven by slow mischiefDrive > 65)
+            if (mischiefDrive > 65f)
+            {
+                if (GetCooldown(CatAction.Scratch) <= 0f) weights[CatAction.Scratch] = 1.3f;
+                if (!inWindow && GetCooldown(CatAction.BatIcon) <= 0f && cachedIcons.Count > 0) weights[CatAction.BatIcon] = 1.4f;
+                if (!inWindow && settings.MischiefMode && GetCooldown(CatAction.PressBell) <= 0f) weights[CatAction.PressBell] = 1.1f;
+                if (inWindow && ridingRect.Width > 220 && !fx.Mug.Active && GetCooldown(CatAction.PushMug) <= 0f)
                 {
-                    // Ring the Windows 11 notification bell!
-                    bellActionDone = 0f;
-                    SwitchState(CatState.PressBell, 9f);
-                    return;
+                    WindowRoom curWr = FindRoomByHwnd(currentRoomHwnd);
+                    if (curWr != null && curWr.IsSmallRoom && Math.Abs(catY - curWr.Rect.Top) < 12)
+                        weights[CatAction.PushMug] = 2.2f;
                 }
-                else if (m < 0.67 && onWindow && ridingRect.Width > 220 && !fx.Mug.Active)
+            }
+
+            // Apply history buffer penalty & pick weighted action
+            float totalW = 0f;
+            List<CatAction> cands = new List<CatAction>();
+            List<float> candsW = new List<float>();
+            foreach (KeyValuePair<CatAction, float> kv in weights)
+            {
+                float w = kv.Value * HistoryMultiplier(kv.Key);
+                if (w > 0.01f)
                 {
-                    // Spawn mini coffee mug near right corner and knock it off!
+                    cands.Add(kv.Key);
+                    candsW.Add(w);
+                    totalW += w;
+                }
+            }
+
+            CatAction chosen = CatAction.Loaf;
+            if (totalW > 0f)
+            {
+                double pick = rng.NextDouble() * totalW;
+                double acc = 0;
+                for (int i = 0; i < cands.Count; i++)
+                {
+                    acc += candsW[i];
+                    if (pick <= acc) { chosen = cands[i]; break; }
+                }
+            }
+
+            RecordAction(chosen);
+            ExecuteAction(chosen, cp, wa);
+        }
+
+        private void ExecuteAction(CatAction act, NativeMethods.POINT cp, Rectangle wa)
+        {
+            switch (act)
+            {
+                case CatAction.Sleep:
+                    sleepPose = (SleepPose)rng.Next(4);
+                    sleepPoseShiftTimer = (float)rng.Next(75, 160);
+                    sleepBubbleTimer = (float)rng.Next(5, 10);
+                    SwitchState(CatState.Sleep, (float)rng.Next(90, 420));
+                    break;
+
+                case CatAction.Loaf:
+                    SwitchState(CatState.Loaf, (float)rng.Next(22, 88));
+                    break;
+
+                case CatAction.SitWatch:
+                    facing = cp.X >= catX ? 1 : -1;
+                    SwitchState(CatState.Sit, (float)rng.Next(18, 55));
+                    break;
+
+                case CatAction.Patrol:
+                    isPerchedOnIcon = false;
+                    PickWalkTargetOnCurrentSurface();
+                    SwitchState(CatState.Walk, (float)rng.Next(6, 18));
+                    break;
+
+                case CatAction.Groom:
+                    SetCooldown(CatAction.Groom, 90f, 210f);
+                    SwitchState(CatState.Groom, (float)(4.5 + rng.NextDouble() * 4.5));
+                    break;
+
+                case CatAction.Stretch:
+                    SetCooldown(CatAction.Stretch, 90f, 210f);
+                    SwitchState(CatState.Stretch, (float)(2.6 + rng.NextDouble() * 1.4));
+                    break;
+
+                case CatAction.BellyRoll:
+                    SetCooldown(CatAction.BellyRoll, 120f, 260f);
+                    SwitchState(CatState.BellyRoll, (float)(3.5 + rng.NextDouble() * 2.5));
+                    break;
+
+                case CatAction.CursorFollow:
+                    isPerchedOnIcon = false;
+                    isCursorFollowing = true;
+                    cursorFollowTimer = (float)rng.Next(5, 11);
+                    SwitchState(CatState.Walk, cursorFollowTimer + 1f);
+                    break;
+
+                case CatAction.StalkPounce:
+                    if (TryStartVerticalCursorPursuit(cp)) break;
+                    chaseWiggling = true;
+                    isCursorFollowing = false;
+                    SwitchState(CatState.ChaseMouse, 0.55f);
+                    break;
+
+                case CatAction.SwatCursor:
+                    SwitchState(CatState.SwatCursor, 2.8f);
+                    break;
+
+                case CatAction.HopIcons:
+                    if (cachedIcons.Count > 0)
+                    {
+                        DesktopIconInfo ic = cachedIcons[rng.Next(cachedIcons.Count)];
+                        float ix = ic.ScreenPos.X + 28f;
+                        float iy = ic.ScreenPos.Y + 6f;
+                        float sx, sy; bool finalStep; IntPtr stepWin;
+                        if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                        {
+                            targetIcon = ic;
+                            isPerchedOnIcon = true;
+                            approachGoal = finalStep ? ApproachGoal.None : ApproachGoal.HopToTarget;
+                            hopGoalX = ix; hopGoalY = iy;
+                            BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, CatState.Sit, false, 0);
+                            break;
+                        }
+                    }
+                    SwitchState(CatState.Sit, 8f);
+                    break;
+
+                case CatAction.BatIcon:
+                    SetCooldown(CatAction.BatIcon, 180f, 420f);
+                    mischiefDrive = 0f;
+                    if (cachedIcons.Count > 0)
+                    {
+                        DesktopIconInfo ic = cachedIcons[rng.Next(cachedIcons.Count)];
+                        float ix = ic.ScreenPos.X + 28f;
+                        float iy = ic.ScreenPos.Y + 6f;
+                        float sx, sy; bool finalStep; IntPtr stepWin;
+                        if (PlanJumpStepToward(ix, iy, out sx, out sy, out finalStep, out stepWin))
+                        {
+                            targetIcon = ic;
+                            isPerchedOnIcon = true;
+                            approachGoal = ApproachGoal.BatIconTarget;
+                            hopGoalX = ix; hopGoalY = iy;
+                            BeginJumpTo(sx, sy, stepWin != IntPtr.Zero, stepWin, finalStep ? CatState.BatIcon : CatState.Sit, false, 0);
+                            break;
+                        }
+                    }
+                    SwitchState(CatState.Sit, 8f);
+                    break;
+
+                case CatAction.Scratch:
+                    SetCooldown(CatAction.Scratch, 180f, 420f);
+                    mischiefDrive = 0f;
+                    scratchFxTimer = 0.25f;
+                    facing = (currentRoomHwnd != IntPtr.Zero && Math.Abs(catX - ridingRect.Left) < Math.Abs(catX - ridingRect.Right)) ? -1 : 1;
+                    SwitchState(CatState.Scratch, (float)(2.4 + rng.NextDouble() * 1.8));
+                    break;
+
+                case CatAction.PressBell:
+                    SetCooldown(CatAction.PressBell, 480f, 1080f);
+                    mischiefDrive = 0f;
+                    bellActionDone = 0f;
+                    isPerchedOnIcon = false;
+                    SwitchState(CatState.PressBell, 10f);
+                    break;
+
+                case CatAction.PushMug:
+                    SetCooldown(CatAction.PushMug, 420f, 900f);
+                    mischiefDrive = 0f;
                     fx.Mug.Active = true;
                     fx.Mug.Falling = false;
+                    fx.Mug.RoomHwnd = currentRoomHwnd;
                     fx.Mug.X = ridingRect.Right - 28;
                     fx.Mug.Y = ridingRect.Top - 10;
                     fx.Mug.Angle = 0f;
                     mugPushProgress = 0f;
-                    SwitchState(CatState.PushMug, 9f);
-                    return;
-                }
-                else if (!onWindow)
-                {
-                    // Play with a real desktop icon!
-                    List<DesktopIconInfo> icons = iconHelper.GetIcons();
-                    if (icons.Count > 0)
-                    {
-                        targetIcon = icons[rng.Next(icons.Count)];
-                        SwitchState(CatState.BatIcon, 8f);
-                        return;
-                    }
-                }
-            }
+                    SwitchState(CatState.PushMug, 10f);
+                    break;
 
-            double roll = rng.NextDouble();
+                case CatAction.ClimbWindow:
+                    SetCooldown(CatAction.ClimbWindow, 95f, 220f);
+                    isPerchedOnIcon = false;
+                    for (int i = 0; i < rooms.Count; i++)
+                    {
+                        if (rooms[i].IsClimbable && TryStartClimbWindow(rooms[i])) return;
+                    }
+                    SwitchState(CatState.Sit, 8f);
+                    break;
 
-            if (roll < 0.24)
-            {
-                PickWalkTargetOnCurrentSurface();
-                SwitchState(CatState.Walk, (float)(2.5 + rng.NextDouble() * 4.0));
-            }
-            else if (roll < 0.36 && rooms.Count > 0)
-            {
-                // Move to another "room" (jump onto, climb, or enter edge!)
-                WindowRoom wr = rooms[rng.Next(rooms.Count)];
-                if (wr.Hwnd != ridingHwnd)
-                {
-                    int act = rng.Next(3);
-                    if (act == 0)
-                    {
-                        // Climb its side edge if reachable
-                        climbSide = Math.Abs(catX - wr.Rect.Left) < Math.Abs(catX - wr.Rect.Right) ? -1 : 1;
-                        climbEdgeX = climbSide < 0 ? wr.Rect.Left - 8 : wr.Rect.Right + 8;
-                        climbTargetY = wr.Rect.Top;
-                        ridingHwnd = wr.Hwnd;
-                        ridingRect = wr.Rect;
-                        facing = climbSide < 0 ? 1 : -1;
-                        catX = climbEdgeX;
-                        catY = Math.Min(wr.Rect.Bottom - 20, Math.Max(wr.Rect.Top + 40, catY));
-                        SwitchState(CatState.Climb, 6f);
-                    }
-                    else if (act == 1)
-                    {
-                        BeginEnterWindowEdge(wr.Hwnd, wr.Rect, rng.Next(2) == 0 ? 1 : 2);
-                    }
-                    else
-                    {
-                        float tx = wr.Rect.Left + rng.Next(32, Math.Max(40, wr.Rect.Width - 32));
-                        BeginJumpTo(tx, wr.Rect.Top, true, wr.Hwnd);
-                    }
-                    return;
-                }
-                else
-                {
-                    // Walk off the window onto taskbar or another spot
-                    BeginJumpTo(Clamp(catX + rng.Next(-180, 181), wa.Left + 40, wa.Right - 40), wa.Bottom, false, IntPtr.Zero);
-                    return;
-                }
-            }
-            else if (roll < 0.45)
-            {
-                // Scratch window/screen edge!
-                scratchFxTimer = 0.25f;
-                if (onWindow)
-                {
-                    facing = Math.Abs(catX - ridingRect.Left) < Math.Abs(catX - ridingRect.Right) ? -1 : 1;
-                }
-                else
-                {
-                    facing = rng.Next(2) == 0 ? -1 : 1;
-                }
-                SwitchState(CatState.Scratch, (float)(2.2 + rng.NextDouble() * 1.8));
-            }
-            else if (roll < 0.54)
-            {
-                // Chase the user's mouse playfully!
-                chaseWiggling = true;
-                SwitchState(CatState.ChaseMouse, 0.48f);
-            }
-            else if (roll < 0.65)
-            {
-                SwitchState(CatState.Loaf, (float)(4.5 + rng.NextDouble() * 5.0));
-            }
-            else if (roll < 0.74)
-            {
-                SwitchState(CatState.Sit, (float)(3.0 + rng.NextDouble() * 3.5));
-            }
-            else if (roll < 0.82)
-            {
-                SwitchState(CatState.Groom, (float)(2.8 + rng.NextDouble() * 2.5));
-            }
-            else if (roll < 0.89)
-            {
-                SwitchState(CatState.Stretch, 2.4f);
-            }
-            else if (roll < 0.94 && energy > 50f)
-            {
-                // Spontaneous zoomies!
-                facing = rng.Next(2) == 0 ? 1 : -1;
-                SwitchState(CatState.Run, (float)(1.4 + rng.NextDouble() * 1.4));
-            }
-            else
-            {
-                SwitchState(CatState.Sleep, (float)rng.Next(9, 18));
+                case CatAction.VisitWindow:
+                    SetCooldown(CatAction.VisitWindow, 120f, 300f);
+                    isPerchedOnIcon = false;
+                    if (rooms.Count > 0 && TryStartVisitWindow(rooms[rng.Next(rooms.Count)])) break;
+                    SwitchState(CatState.Sit, 8f);
+                    break;
+
+                case CatAction.Zoomies:
+                    SetCooldown(CatAction.Zoomies, 300f, 720f);
+                    isPerchedOnIcon = false;
+                    facing = rng.Next(2) == 0 ? 1 : -1;
+                    SwitchState(CatState.Run, (float)(1.8 + rng.NextDouble() * 1.8));
+                    break;
             }
         }
 
         private void RenderCat()
         {
             float s = settings.Scale;
-            // Position window around feet (catX, catY)
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             int winLeft = (int)Math.Round(catX - canvasSize / 2f);
             int winTop = (int)Math.Round(catY - canvasSize + 18f * s);
             if (state == CatState.Climb)
             {
-                winTop = (int)Math.Round(catY - canvasSize / 2f);
+                winTop = (int)Math.Round(catY - canvasSize / 2f + 18f * s);
             }
 
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -2899,47 +4439,55 @@ namespace MarmaladeDesktopCat
             g.ResetClip();
             g.ResetTransform();
 
-            // Apply crisp pixel clipping if stepping behind/out of a window or screen edge!
+            // Z-order room occlusion masking (keeps Desktop Home taskbar floor strip visible)
+            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 8f && state != CatState.Jump && state != CatState.Fall);
+            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, currentRoomHwnd, wa, allowTaskbarStrip);
+
+            // Apply crisp pixel clipping against all 4 borders if stepping behind/peeking out!
             if (clipActive)
             {
                 if (clipSide == 1)
                 {
                     float w = clipEdge - winLeft;
-                    if (w <= 0) { PushCanvas(winLeft, winTop); return; }
-                    g.SetClip(new RectangleF(0, 0, w, canvasSize));
+                    if (w <= 0) { g.ResetClip(); PushCanvas(winLeft, winTop); return; }
+                    g.IntersectClip(new RectangleF(0, 0, w, canvasSize));
                 }
                 else if (clipSide == 2)
                 {
                     float lx = clipEdge - winLeft;
-                    if (lx >= canvasSize) { PushCanvas(winLeft, winTop); return; }
-                    g.SetClip(new RectangleF(lx, 0, canvasSize - lx, canvasSize));
+                    if (lx >= canvasSize) { g.ResetClip(); PushCanvas(winLeft, winTop); return; }
+                    g.IntersectClip(new RectangleF(lx, 0, canvasSize - lx, canvasSize));
                 }
                 else if (clipSide == 3)
                 {
                     float h = clipEdge - winTop;
-                    if (h <= 0) { PushCanvas(winLeft, winTop); return; }
-                    g.SetClip(new RectangleF(0, 0, canvasSize, h));
+                    if (h <= 0) { g.ResetClip(); PushCanvas(winLeft, winTop); return; }
+                    g.IntersectClip(new RectangleF(0, 0, canvasSize, h));
+                }
+                else if (clipSide == 4)
+                {
+                    float ty = clipEdge - winTop;
+                    if (ty >= canvasSize) { g.ResetClip(); PushCanvas(winLeft, winTop); return; }
+                    g.IntersectClip(new RectangleF(0, ty, canvasSize, canvasSize - ty));
                 }
             }
 
-            // Pivot at cat feet inside canvas
             float footX = catX - winLeft;
             float footY = catY - winTop;
 
             g.TranslateTransform(footX, footY);
             g.ScaleTransform(facing * s * squashX, s * squashY);
 
-            if (state == CatState.Climb)
+            if (state == CatState.Jump)
             {
-                g.TranslateTransform(0, -18f);
-                g.RotateTransform(-90f);
-            }
-            else if (state == CatState.Jump)
-            {
-                float pitch = (float)(-24f + jumpT * 46f);
-                g.TranslateTransform(0, -20f);
-                g.RotateTransform(pitch);
-                g.TranslateTransform(0, 20f);
+                if (jumpPhase == 1)
+                {
+                    float pitchRad = (float)Math.Atan2(vy, Math.Max(40f, Math.Abs(vx)));
+                    float pitchDeg = Clamp(pitchRad * 57.2958f, -36f, 38f);
+                    g.TranslateTransform(0, -18f);
+                    g.RotateTransform(pitchDeg);
+                    g.TranslateTransform(0, 18f);
+                }
             }
             else if (state == CatState.Fall)
             {
@@ -2950,19 +4498,25 @@ namespace MarmaladeDesktopCat
             }
 
             // Soft ground shadow (skip while mid-air / climbing / peeking behind edge)
-            if (state != CatState.Jump && state != CatState.Fall && state != CatState.Dragged &&
-                state != CatState.Climb && state != CatState.Peek && state != CatState.EnterEdge)
+            if (state != CatState.Fall && state != CatState.Dragged && state != CatState.Climb &&
+                state != CatState.Peek && state != CatState.EnterEdge && !(state == CatState.Jump && jumpPhase == 1))
             {
                 using (SolidBrush sh = new SolidBrush(Color.FromArgb(62, 20, 10, 4)))
                     g.FillEllipse(sh, -25, -5, 50, 9);
             }
 
-            if (state == CatState.Sleep)
+            if (state == CatState.Climb)
+                DrawClimbingCat();
+            else if (state == CatState.Sleep)
                 DrawSleepingCat();
             else if (state == CatState.Loaf)
                 DrawLoafCat();
             else if (state == CatState.Sit || state == CatState.Groom || state == CatState.Peek || state == CatState.PressBell)
                 DrawSittingCat();
+            else if (state == CatState.SwatCursor)
+                DrawSwatCat();
+            else if (state == CatState.BellyRoll)
+                DrawBellyRollCat();
             else if (state == CatState.Scratch)
                 DrawScratchingCat();
             else if (state == CatState.Stretch)
@@ -3018,7 +4572,6 @@ namespace MarmaladeDesktopCat
                 g.DrawBezier(ol, bx, by, c1x, c1y, c2x, c2y, tipX, tipY);
                 g.DrawBezier(baseTail, bx, by, c1x, c1y, c2x, c2y, tipX, tipY);
 
-                // Subtle tabby rings along tail
                 for (int i = 1; i <= 3; i++)
                 {
                     float t = i * 0.22f;
@@ -3041,8 +4594,9 @@ namespace MarmaladeDesktopCat
 
         private void DrawCatHead(float hx, float hy, bool lookingDown, bool excited, bool closedEyes, bool sleepyEyes, bool earsPinned)
         {
-            float earBack = earsPinned ? -5f : 0f;
-            float earTwitch = (float)Math.Sin(animTime * 2.5f) > 0.96f ? 2.5f : 0f;
+            float earBack = earsPinned ? -5f : (gazeX * 1.6f);
+            float rareTwitch = ((int)(animTime * 0.7f) % 9 == 0 && (animTime * 4f) % 1f < 0.25f) ? 2.8f : 0f;
+            float earTilt = gazeY * 1.5f;
 
             using (SolidBrush fur = new SolidBrush(cFur))
             using (SolidBrush cream = new SolidBrush(cCream))
@@ -3060,31 +4614,29 @@ namespace MarmaladeDesktopCat
                 PointF[] backEar = new PointF[]
                 {
                     new PointF(hx + 2, hy - 12),
-                    new PointF(hx + 10 + earBack, hy - 25 + earTwitch),
+                    new PointF(hx + 10 + earBack, hy - 25 + rareTwitch + earTilt),
                     new PointF(hx + 14, hy - 9)
                 };
                 g.FillPolygon(fur, backEar);
                 g.DrawPolygon(ol, backEar);
-                g.FillPolygon(pink, new PointF[] { new PointF(hx + 5, hy - 13), new PointF(hx + 9.5f + earBack, hy - 21 + earTwitch), new PointF(hx + 12, hy - 11) });
+                g.FillPolygon(pink, new PointF[] { new PointF(hx + 5, hy - 13), new PointF(hx + 9.5f + earBack, hy - 21 + rareTwitch + earTilt), new PointF(hx + 12, hy - 11) });
 
                 // Front ear
                 PointF[] frontEar = new PointF[]
                 {
                     new PointF(hx - 14, hy - 9),
-                    new PointF(hx - 12 + earBack, hy - 26 - earTwitch),
+                    new PointF(hx - 12 + earBack, hy - 26 - rareTwitch + earTilt),
                     new PointF(hx - 2, hy - 12)
                 };
                 g.FillPolygon(fur, frontEar);
                 g.DrawPolygon(ol, frontEar);
-                g.FillPolygon(pink, new PointF[] { new PointF(hx - 11, hy - 11), new PointF(hx - 10 + earBack, hy - 21 - earTwitch), new PointF(hx - 4.5f, hy - 13) });
+                g.FillPolygon(pink, new PointF[] { new PointF(hx - 11, hy - 11), new PointF(hx - 10 + earBack, hy - 21 - rareTwitch + earTilt), new PointF(hx - 4.5f, hy - 13) });
 
                 // Rounded head
                 g.FillEllipse(fur, hx - 16, hy - 15, 32, 26);
-                // Tabby forehead "M" mark
                 g.DrawLine(stripe, hx - 2, hy - 13, hx - 1, hy - 7);
                 g.DrawLine(stripe, hx + 3, hy - 12, hx + 2, hy - 6);
                 g.DrawLine(stripe, hx + 7, hy - 11, hx + 5.5f, hy - 6);
-                // Cheek stripes
                 g.DrawLine(stripe, hx - 14, hy - 2, hx - 8, hy - 1);
                 g.DrawLine(stripe, hx - 13, hy + 2, hx - 7, hy + 2.5f);
 
@@ -3092,11 +4644,10 @@ namespace MarmaladeDesktopCat
                 g.FillEllipse(cream, hx - 2, hy - 1, 17, 11);
                 g.DrawEllipse(ol, hx - 16, hy - 15, 32, 26);
 
-                // Eyes
-                float eyeY = hy - 3 + (lookingDown ? 2f : 0f);
-                if (closedEyes)
+                // Eyes with smooth cursor pupil tracking & slow affectionate blink
+                float eyeY = hy - 3 + (lookingDown ? 2f : gazeY * 1.1f);
+                if (closedEyes || slowBlinkTimer > 0f)
                 {
-                    // Happy purr ^ ^
                     using (Pen ep = new Pen(cOutline, 2.0f))
                     {
                         ep.StartCap = LineCap.Round; ep.EndCap = LineCap.Round;
@@ -3104,9 +4655,8 @@ namespace MarmaladeDesktopCat
                         g.DrawArc(ep, hx + 6, eyeY - 2, 7, 6, 190, 160);
                     }
                 }
-                else if (sleepyEyes)
+                else if (sleepyEyes && sleepPeekTimer <= 0f)
                 {
-                    // Peaceful closed u u
                     using (Pen ep = new Pen(cOutline, 2.0f))
                     {
                         ep.StartCap = LineCap.Round; ep.EndCap = LineCap.Round;
@@ -3116,22 +4666,24 @@ namespace MarmaladeDesktopCat
                 }
                 else
                 {
-                    float eh = excited ? 8.2f : 7.0f;
-                    float ew = excited ? 7.0f : 6.0f;
-                    float pw = excited ? 4.4f : 2.6f;
+                    float eh = (sleepyEyes && sleepPeekTimer > 0f) ? 3.5f : (excited ? 8.4f : 7.0f);
+                    float ew = excited ? 7.2f : 6.0f;
+                    float pw = excited ? 4.8f : 2.6f;
+                    float pOffX = Clamp(gazeX * 1.3f, -1.4f, 1.4f);
+                    float pOffY = Clamp(gazeY * 1.1f, -1.2f, 1.2f);
 
                     g.FillEllipse(iris, hx - 3, eyeY - eh / 2, ew, eh);
                     g.DrawEllipse(ol, hx - 3, eyeY - eh / 2, ew, eh);
-                    g.FillEllipse(pupil, hx - 3 + (ew - pw) / 2 + 0.6f, eyeY - eh / 2 + 0.9f, pw, eh - 1.8f);
-                    g.FillEllipse(white, hx - 1.5f, eyeY - eh / 2 + 1.2f, 2.2f, 2.2f);
+                    g.FillEllipse(pupil, hx - 3 + (ew - pw) / 2 + 0.4f + pOffX, eyeY - eh / 2 + 0.9f + pOffY, pw, Math.Max(2f, eh - 1.8f));
+                    g.FillEllipse(white, hx - 1.6f + pOffX * 0.5f, eyeY - eh / 2 + 1.1f, 2.1f, 2.1f);
 
                     g.FillEllipse(iris, hx + 6.5f, eyeY - eh / 2, ew, eh);
                     g.DrawEllipse(ol, hx + 6.5f, eyeY - eh / 2, ew, eh);
-                    g.FillEllipse(pupil, hx + 6.5f + (ew - pw) / 2 + 0.6f, eyeY - eh / 2 + 0.9f, pw, eh - 1.8f);
-                    g.FillEllipse(white, hx + 8.0f, eyeY - eh / 2 + 1.2f, 2.2f, 2.2f);
+                    g.FillEllipse(pupil, hx + 6.5f + (ew - pw) / 2 + 0.4f + pOffX, eyeY - eh / 2 + 0.9f + pOffY, pw, Math.Max(2f, eh - 1.8f));
+                    g.FillEllipse(white, hx + 7.9f + pOffX * 0.5f, eyeY - eh / 2 + 1.1f, 2.1f, 2.1f);
                 }
 
-                // Nose + little smile
+                // Nose + smile
                 g.FillPolygon(pink, new PointF[] { new PointF(hx + 5, hy + 1.5f), new PointF(hx + 9.5f, hy + 1.5f), new PointF(hx + 7.2f, hy + 4.5f) });
                 using (Pen mouth = new Pen(cOutline, 1.3f))
                 {
@@ -3140,7 +4692,7 @@ namespace MarmaladeDesktopCat
                     g.DrawArc(mouth, hx + 7.2f, hy + 3, 4.5f, 3.8f, 0, 180);
                 }
 
-                // Crisp whiskers (with faint bright edge so readable on dark mode)
+                // Whiskers
                 using (Pen wBg = new Pen(Color.FromArgb(140, 255, 250, 240), 2.1f))
                 using (Pen wFg = new Pen(Color.FromArgb(200, 74, 38, 20), 1.0f))
                 {
@@ -3166,27 +4718,86 @@ namespace MarmaladeDesktopCat
             }
         }
 
+        private void DrawClimbingCat()
+        {
+            // Dedicated vertical belly-flush climbing pose (+X points INTO the window wall!)
+            float phase = climbCycle * (float)(Math.PI * 2.0);
+            float p1 = (float)Math.Sin(phase);
+            float p2 = (float)Math.Sin(phase + Math.PI);
+            float tailSway = (float)Math.Sin(animTime * 4.2f) * 6f;
+
+            // Counterbalance tail hanging downward
+            DrawTabbyTail(-5f, -4f, -14f + tailSway, 24f, -12f, 6f, -16f + tailSway * 0.6f, 16f, false);
+
+            // Far-side paws (alternating reach/push)
+            DrawLeg(4f, -38f, 6f, -50f + p2 * 7f, true);
+            DrawLeg(3f, -10f, 6f, -4f - p1 * 6f, true);
+
+            // Elongated vertical torso flush against window edge
+            using (SolidBrush fur = new SolidBrush(cFur))
+            using (SolidBrush cream = new SolidBrush(cCream))
+            using (Pen stripe = new Pen(cStripe, 2.5f))
+            using (Pen ol = new Pen(cOutline, 2.0f))
+            {
+                stripe.StartCap = LineCap.Round; stripe.EndCap = LineCap.Round;
+                if (climbSubPhase == 1)
+                {
+                    // Mantle / heave over top corner!
+                    float t = Clamp(climbMantleT, 0f, 1f);
+                    g.FillEllipse(fur, -12f + t * 4f, -40f + t * 8f, 26f + t * 8f, 34f - t * 10f);
+                    g.DrawEllipse(ol, -12f + t * 4f, -40f + t * 8f, 26f + t * 8f, 34f - t * 10f);
+                }
+                else
+                {
+                    g.FillEllipse(fur, -11f, -45f, 22f, 42f);
+                    g.FillEllipse(cream, 3f, -37f, 7f, 26f);
+                    g.DrawLine(stripe, -8f, -32f, 1f, -30f);
+                    g.DrawLine(stripe, -9f, -23f, 1f, -21f);
+                    g.DrawLine(stripe, -8f, -14f, 1f, -12f);
+                    g.DrawEllipse(ol, -11f, -45f, 22f, 42f);
+                }
+            }
+
+            // Near-side climbing paws gripping window edge
+            DrawLeg(5f, -35f, 6f, -46f + p1 * 8f, false);
+            DrawLeg(4f, -12f, 6f, -2f - p2 * 6f, false);
+
+            // Head tilted up toward top corner (or slightly down when climbing down)
+            GraphicsState st = g.Save();
+            g.TranslateTransform(4f, -50f);
+            g.RotateTransform(climbSubPhase == 2 ? 22f : -26f);
+            DrawCatHead(0f, 0f, climbSubPhase == 2, true, false, false, false);
+            g.Restore(st);
+        }
+
         private void DrawWalkingCat()
         {
-            bool running = (state == CatState.Run || state == CatState.ChaseMouse || state == CatState.ChaseLaser || state == CatState.PlayYarn || state == CatState.Jump || state == CatState.Climb);
+            bool running = (state == CatState.Run || state == CatState.PlayYarn || state == CatState.ChaseLaser);
+            bool jumping = (state == CatState.Jump);
+            bool crouch = (jumping && jumpPhase == 0);
             bool startled = (state == CatState.Startled);
             bool wiggling = (state == CatState.ChaseMouse && chaseWiggling);
-            float phase = (state == CatState.Idle) ? 0f : walkDist * (running ? 0.2f : 0.17f);
-            float bob = (state == CatState.Idle) ? (float)Math.Sin(animTime * 2.5f) * 1.1f : (float)Math.Abs(Math.Sin(phase)) * (running ? -5.0f : -2.6f);
+            float phase = (state == CatState.Idle || crouch) ? 0f : walkDist * (running ? 0.2f : 0.17f);
+            float bob = (state == CatState.Idle || crouch) ? (crouch ? 5f : (float)Math.Sin(animTime * 2.5f) * 1.1f)
+                                                           : (float)Math.Abs(Math.Sin(phase)) * (running ? -5.0f : -2.6f);
             float wag = (float)Math.Sin(animTime * (running || wiggling ? 9f : 3.2f)) * (running ? 14f : 8f);
             float buttWiggle = wiggling ? (float)Math.Sin(animTime * 28f) * 3.5f : 0f;
 
             // Back legs
             float s1 = (float)Math.Sin(phase) * (running ? 10f : 6.5f);
             float s2 = (float)Math.Sin(phase + Math.PI) * (running ? 10f : 6.5f);
-            if (state == CatState.Jump) { s1 = -11f; s2 = 11f; }
+            if (jumping && jumpPhase == 1)
+            {
+                // Front paws reaching toward landing, hind legs extended
+                s1 = -13f; s2 = 13f;
+            }
             else if (state == CatState.Fall) { s1 = -4f; s2 = 4f; }
             DrawLeg(-14, -18 + bob, s2, -3, true);
             DrawLeg(11, -18 + bob, s1, -3, true);
 
-            // Tail
-            float arch = startled ? -18f : 0f;
-            DrawTabbyTail(-18, -22 + bob + buttWiggle, -28 + wag, -46 + bob + arch, -34, -22 + bob, -38 + wag * 0.5f, -40 + bob, startled);
+            // Tail with velocity/landing counterbalance
+            float arch = startled ? -18f : tailBalanceOffset;
+            DrawTabbyTail(-18, -22 + bob + buttWiggle, -28 + wag, -46 + bob + arch, -34, -22 + bob, -38 + wag * 0.5f, -40 + bob + arch * 0.5f, startled);
 
             // Body
             using (SolidBrush fur = new SolidBrush(cFur))
@@ -3198,9 +4809,7 @@ namespace MarmaladeDesktopCat
                 float bodyH = startled ? 26f : 21f;
                 float bodyY = startled ? -37f : -31f;
                 g.FillEllipse(fur, -21, bodyY + bob + buttWiggle * 0.3f, 40, bodyH);
-                // Cream belly
                 g.FillEllipse(cream, -11, bodyY + bodyH - 8f + bob, 24, 7.5f);
-                // Tabby back stripes
                 g.DrawLine(stripe, -10, bodyY + 2 + bob, -8, bodyY + 11 + bob);
                 g.DrawLine(stripe, -2, bodyY + 1 + bob, 0, bodyY + 10 + bob);
                 g.DrawLine(stripe, 6, bodyY + 2 + bob, 7, bodyY + 10 + bob);
@@ -3212,8 +4821,8 @@ namespace MarmaladeDesktopCat
             DrawLeg(12, -16 + bob, s2, -2.5f, false);
 
             // Head
-            bool excited = running || startled || state == CatState.ChaseLaser || state == CatState.ChaseMouse || state == CatState.PlayYarn;
-            DrawCatHead(17, -33 + bob + (wiggling ? 4f : 0f), wiggling, excited, happyBlinkTimer > 0, isBlinking, startled || running);
+            bool excited = running || startled || jumping || state == CatState.ChaseLaser || state == CatState.ChaseMouse || state == CatState.PlayYarn;
+            DrawCatHead(17, -33 + bob + (wiggling || crouch ? 4f : 0f), wiggling || crouch, excited, happyBlinkTimer > 0, isBlinking, startled || running);
         }
 
         private void DrawSittingCat()
@@ -3223,7 +4832,7 @@ namespace MarmaladeDesktopCat
 
             if (state != CatState.Peek)
             {
-                DrawTabbyTail(-12, -11, -30 + wag * 0.5f, -34, -26, -6, -32 + wag, -22, false);
+                DrawTabbyTail(-12, -11, -30 + wag * 0.5f, -34 + tailBalanceOffset, -26, -6, -32 + wag, -22, false);
                 using (SolidBrush fur = new SolidBrush(cFur))
                 using (SolidBrush cream = new SolidBrush(cCream))
                 using (Pen stripe = new Pen(cStripe, 2.5f))
@@ -3237,7 +4846,6 @@ namespace MarmaladeDesktopCat
                     g.DrawEllipse(ol, -16, -32 + breathe, 30, 31 - breathe);
                 }
 
-                // Front paws / grooming paw / bell-pressing raised paw!
                 if (state == CatState.Groom)
                 {
                     float lift = (float)Math.Abs(Math.Sin(animTime * 6f)) * 11f;
@@ -3258,7 +4866,6 @@ namespace MarmaladeDesktopCat
             }
             else
             {
-                // Tiny peeking paws on edge
                 using (SolidBrush cream = new SolidBrush(cCream))
                 using (Pen ol = new Pen(cOutline, 1.8f))
                 {
@@ -3270,10 +4877,54 @@ namespace MarmaladeDesktopCat
             DrawCatHead(8, -39 + breathe, false, state == CatState.Peek, happyBlinkTimer > 0 || state == CatState.Groom, isBlinking, false);
         }
 
+        private void DrawSwatCat()
+        {
+            float breathe = (float)Math.Sin(animTime * 3.0f) * 1.1f;
+            float swat = (float)Math.Sin(animTime * 15f) * 11f;
+            DrawTabbyTail(-12, -11, -28, -32, -24, -8, -30, -22, false);
+            using (SolidBrush fur = new SolidBrush(cFur))
+            using (SolidBrush cream = new SolidBrush(cCream))
+            using (Pen ol = new Pen(cOutline, 2.0f))
+            {
+                g.FillEllipse(fur, -16, -32 + breathe, 30, 31 - breathe);
+                g.FillEllipse(cream, -1, -26 + breathe, 13, 21);
+                g.DrawEllipse(ol, -16, -32 + breathe, 30, 31 - breathe);
+                DrawLeg(4, -14, 7, -2.5f, false);
+                DrawLeg(10, -24, 18, -46 + swat, false);
+            }
+            DrawCatHead(8, -39 + breathe, false, true, false, isBlinking, false);
+        }
+
+        private void DrawBellyRollCat()
+        {
+            float roll = (float)Math.Sin(animTime * 3.2f) * 14f;
+            float pawCurl = (float)Math.Sin(animTime * 5.0f) * 4f;
+            DrawTabbyTail(-18, -8, -28, -22 + pawCurl, -24, -10, -28, -16, false);
+            GraphicsState st = g.Save();
+            g.TranslateTransform(0, -14);
+            g.RotateTransform(roll);
+            using (SolidBrush fur = new SolidBrush(cFur))
+            using (SolidBrush cream = new SolidBrush(cCream))
+            using (Pen stripe = new Pen(cStripe, 2.4f))
+            using (Pen ol = new Pen(cOutline, 2.0f))
+            {
+                stripe.StartCap = LineCap.Round; stripe.EndCap = LineCap.Round;
+                g.FillEllipse(fur, -22, -10, 44, 21);
+                g.FillEllipse(cream, -12, -9, 26, 11);
+                g.DrawLine(stripe, -8, 2, -6, 9);
+                g.DrawLine(stripe, 2, 2, 4, 9);
+                g.DrawEllipse(ol, -22, -10, 44, 21);
+                DrawLeg(-10, -4, -12, -15 + pawCurl, false);
+                DrawLeg(10, -4, 12, -15 - pawCurl, false);
+            }
+            DrawCatHead(15, -6, false, false, true, false, false);
+            g.Restore(st);
+        }
+
         private void DrawLoafCat()
         {
             float breathe = (float)Math.Sin(animTime * 2.0f) * 1.2f;
-            float wag = (float)Math.Sin(animTime * 2.2f) * 7f;
+            float wag = (float)Math.Sin(animTime * 1.8f) * 5f;
             DrawTabbyTail(-16, -9, -30 + wag, -20, -26, -6, -32, -14, false);
             using (SolidBrush fur = new SolidBrush(cFur))
             using (SolidBrush cream = new SolidBrush(cCream))
@@ -3286,7 +4937,6 @@ namespace MarmaladeDesktopCat
                 g.DrawLine(stripe, -1, -22 + breathe, 1, -12);
                 g.DrawLine(stripe, 8, -20 + breathe, 9, -12);
                 g.DrawEllipse(ol, -22, -23 + breathe, 44, 23 - breathe);
-                // Tucked paws
                 g.FillEllipse(cream, 5, -6, 9, 5.5f); g.DrawEllipse(ol, 5, -6, 9, 5.5f);
                 g.FillEllipse(cream, 12, -6, 9, 5.5f); g.DrawEllipse(ol, 12, -6, 9, 5.5f);
             }
@@ -3295,22 +4945,61 @@ namespace MarmaladeDesktopCat
 
         private void DrawSleepingCat()
         {
-            float breathe = (float)Math.Sin(animTime * 1.7f) * 1.6f;
+            float breathe = (float)Math.Sin(animTime * 1.5f) * 1.5f;
+            float tailTip = (float)Math.Sin(animTime * 1.2f) * 2.5f;
+            float dreamFlick = ((int)(animTime * 0.45f) % 13 == 0 && (animTime * 3.5f) % 1f < 0.2f) ? -3.0f : 0f;
+
             using (SolidBrush fur = new SolidBrush(cFur))
+            using (SolidBrush cream = new SolidBrush(cCream))
             using (Pen stripe = new Pen(cStripe, 2.6f))
             using (Pen ol = new Pen(cOutline, 2.0f))
             {
                 stripe.StartCap = LineCap.Round; stripe.EndCap = LineCap.Round;
-                // Curled cinnamon roll body
-                g.FillEllipse(fur, -22, -22 - breathe, 44, 22 + breathe);
-                g.DrawLine(stripe, -12, -19 - breathe, -9, -11);
-                g.DrawLine(stripe, -3, -21 - breathe, 0, -11);
-                g.DrawLine(stripe, 6, -20 - breathe, 7, -12);
-                g.DrawEllipse(ol, -22, -22 - breathe, 44, 22 + breathe);
+
+                if (sleepPose == SleepPose.CinnamonRoll)
+                {
+                    g.FillEllipse(fur, -22, -22 - breathe, 44, 22 + breathe);
+                    g.DrawLine(stripe, -12, -19 - breathe, -9, -11);
+                    g.DrawLine(stripe, -3, -21 - breathe, 0, -11);
+                    g.DrawLine(stripe, 6, -20 - breathe, 7, -12);
+                    g.DrawEllipse(ol, -22, -22 - breathe, 44, 22 + breathe);
+                    DrawTabbyTail(-16, -7, 13, -4 + tailTip, -6, 3, 4, 2, false);
+                    DrawCatHead(11, -14 - breathe * 0.5f, true, false, false, true, false);
+                }
+                else if (sleepPose == SleepPose.LoafNap)
+                {
+                    DrawTabbyTail(-16, -8, -26 + tailTip, -14, -24, -4, -28, -9, false);
+                    g.FillEllipse(fur, -22, -22 - breathe, 44, 22 + breathe);
+                    g.DrawLine(stripe, -10, -20 - breathe, -8, -11);
+                    g.DrawLine(stripe, 0, -21 - breathe, 2, -11);
+                    g.DrawEllipse(ol, -22, -22 - breathe, 44, 22 + breathe);
+                    g.FillEllipse(cream, 6, -6, 9, 5); g.DrawEllipse(ol, 6, -6, 9, 5);
+                    DrawCatHead(13, -16 - breathe * 0.5f, true, false, false, true, false);
+                }
+                else if (sleepPose == SleepPose.ChinDownFlat)
+                {
+                    DrawTabbyTail(-21, -8, -34 + tailTip, -5, -28, -4, -32, -6, false);
+                    g.FillEllipse(fur, -23, -16 - breathe, 46, 16 + breathe);
+                    g.DrawLine(stripe, -12, -15 - breathe, -10, -8);
+                    g.DrawLine(stripe, -2, -15 - breathe, 0, -8);
+                    g.DrawLine(stripe, 8, -14 - breathe, 9, -8);
+                    g.DrawEllipse(ol, -23, -16 - breathe, 46, 16 + breathe);
+                    // Front paws extended under chin (with occasional dream paw flick)
+                    g.FillEllipse(cream, 13, -5.5f + dreamFlick, 10, 5); g.DrawEllipse(ol, 13, -5.5f + dreamFlick, 10, 5);
+                    DrawCatHead(15, -13 - breathe * 0.4f, true, false, false, true, false);
+                }
+                else // BellyStretch
+                {
+                    DrawTabbyTail(-18, -7, -30 + tailTip, -13, -24, -4, -29, -8, false);
+                    g.FillEllipse(fur, -23, -19 - breathe, 46, 19 + breathe);
+                    g.FillEllipse(cream, -10, -14 - breathe * 0.5f, 24, 11);
+                    g.DrawLine(stripe, -14, -17 - breathe, -12, -10);
+                    g.DrawLine(stripe, 8, -17 - breathe, 9, -10);
+                    g.DrawEllipse(ol, -23, -19 - breathe, 46, 19 + breathe);
+                    g.FillEllipse(cream, 8, -17 + dreamFlick, 8, 5.5f); g.DrawEllipse(ol, 8, -17 + dreamFlick, 8, 5.5f);
+                    DrawCatHead(13, -15 - breathe * 0.5f, true, false, false, true, false);
+                }
             }
-            // Tail curled around front
-            DrawTabbyTail(-16, -7, 13, -4, -6, 3, 4, 2, false);
-            DrawCatHead(11, -14 - breathe * 0.5f, true, false, false, true, false);
         }
 
         private void DrawScratchingCat()

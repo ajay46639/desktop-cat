@@ -17,6 +17,9 @@ if not exist "%CSC%" (
     exit /b 1
 )
 
+echo Stopping any running DesktopCat.exe...
+taskkill /IM DesktopCat.exe /F >nul 2>&1
+
 echo Compiling DesktopCat.cs using:
 echo   %CSC%
 echo.
