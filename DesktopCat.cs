@@ -85,6 +85,7 @@ namespace MinkyDesktopCat
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
         public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
         public const uint VK_M = 0x4D;
         public const int WM_HOTKEY = 0x0312;
 
@@ -2300,6 +2301,249 @@ namespace MinkyDesktopCat
         }
     }
 
+    internal class AskMinkyForm : Form
+    {
+        private readonly Action<string, bool> onSubmit;
+        private readonly Action onClear;
+        private readonly Action onOpenSettings;
+        private readonly Action onCloseCancel;
+        private readonly TextBox txtInput;
+        private readonly Button btnSend;
+        private readonly Button btnClear;
+        private readonly Button btnSettings;
+        private readonly Button btnClose;
+        private readonly TextBox txtDetail;
+        private bool isBusy = false;
+
+        public AskMinkyForm(Action<string, bool> submitCallback, Action clearCallback, Action settingsCallback, Action closeCancelCallback)
+        {
+            onSubmit = submitCallback;
+            onClear = clearCallback;
+            onOpenSettings = settingsCallback;
+            onCloseCancel = closeCancelCallback;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Color.FromArgb(255, 250, 242);
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            ClientSize = new Size(340, 74);
+            KeyPreview = true;
+            DoubleBuffered = true;
+
+            Label lblTitle = new Label();
+            lblTitle.Text = "Ask Minky\u2026";
+            lblTitle.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            lblTitle.ForeColor = Color.FromArgb(164, 86, 30);
+            lblTitle.Location = new Point(12, 7);
+            lblTitle.AutoSize = true;
+            Controls.Add(lblTitle);
+
+            btnClose = new Button();
+            btnClose.Text = "\u00D7";
+            btnClose.FlatStyle = FlatStyle.Flat;
+            btnClose.FlatAppearance.BorderSize = 0;
+            btnClose.ForeColor = Color.FromArgb(128, 86, 54);
+            btnClose.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            btnClose.Size = new Size(22, 20);
+            btnClose.Location = new Point(310, 4);
+            btnClose.TabStop = false;
+            btnClose.Click += delegate
+            {
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+            };
+            Controls.Add(btnClose);
+
+            btnClear = new Button();
+            btnClear.Text = "Clear";
+            btnClear.FlatStyle = FlatStyle.Flat;
+            btnClear.FlatAppearance.BorderColor = Color.FromArgb(236, 174, 114);
+            btnClear.BackColor = Color.FromArgb(255, 244, 228);
+            btnClear.ForeColor = Color.FromArgb(88, 52, 28);
+            btnClear.Font = new Font("Segoe UI", 7.5f, FontStyle.Regular);
+            btnClear.Size = new Size(42, 20);
+            btnClear.Location = new Point(214, 5);
+            btnClear.TabStop = false;
+            btnClear.Click += delegate
+            {
+                txtDetail.Visible = false;
+                txtDetail.Text = "";
+                ClientSize = new Size(340, 74);
+                UpdateRoundedRegion();
+                if (onClear != null) onClear();
+            };
+            Controls.Add(btnClear);
+
+            btnSettings = new Button();
+            btnSettings.Text = "Keys";
+            btnSettings.FlatStyle = FlatStyle.Flat;
+            btnSettings.FlatAppearance.BorderColor = Color.FromArgb(236, 174, 114);
+            btnSettings.BackColor = Color.FromArgb(255, 244, 228);
+            btnSettings.ForeColor = Color.FromArgb(88, 52, 28);
+            btnSettings.Font = new Font("Segoe UI", 7.5f, FontStyle.Regular);
+            btnSettings.Size = new Size(42, 20);
+            btnSettings.Location = new Point(260, 5);
+            btnSettings.TabStop = false;
+            btnSettings.Click += delegate
+            {
+                if (onOpenSettings != null) onOpenSettings();
+            };
+            Controls.Add(btnSettings);
+
+            txtInput = new TextBox();
+            txtInput.Location = new Point(12, 32);
+            txtInput.Size = new Size(256, 25);
+            txtInput.BorderStyle = BorderStyle.FixedSingle;
+            txtInput.BackColor = Color.White;
+            txtInput.ForeColor = Color.FromArgb(52, 32, 18);
+            txtInput.KeyDown += OnInputKeyDown;
+            Controls.Add(txtInput);
+
+            btnSend = new Button();
+            btnSend.Text = "Send";
+            btnSend.FlatStyle = FlatStyle.Flat;
+            btnSend.FlatAppearance.BorderColor = Color.FromArgb(236, 138, 56);
+            btnSend.BackColor = Color.FromArgb(245, 152, 68);
+            btnSend.ForeColor = Color.White;
+            btnSend.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            btnSend.Size = new Size(54, 24);
+            btnSend.Location = new Point(274, 32);
+            btnSend.Click += delegate { SubmitCurrent(); };
+            Controls.Add(btnSend);
+
+            txtDetail = new TextBox();
+            txtDetail.Location = new Point(12, 64);
+            txtDetail.Size = new Size(316, 86);
+            txtDetail.Multiline = true;
+            txtDetail.ReadOnly = true;
+            txtDetail.ScrollBars = ScrollBars.Vertical;
+            txtDetail.BorderStyle = BorderStyle.FixedSingle;
+            txtDetail.BackColor = Color.FromArgb(255, 253, 248);
+            txtDetail.ForeColor = Color.FromArgb(56, 32, 18);
+            txtDetail.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+            txtDetail.Visible = false;
+            Controls.Add(txtDetail);
+
+            UpdateRoundedRegion();
+        }
+
+        private void UpdateRoundedRegion()
+        {
+            using (GraphicsPath path = CreateRoundedPath(new Rectangle(0, 0, Width, Height), 12))
+            {
+                if (Region != null) Region.Dispose();
+                Region = new Region(path);
+            }
+        }
+
+        private static GraphicsPath CreateRoundedPath(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = CreateRoundedPath(new Rectangle(1, 1, Width - 3, Height - 3), 12))
+            using (Pen bd = new Pen(Color.FromArgb(236, 138, 56), 1.6f))
+            {
+                e.Graphics.DrawPath(bd, path);
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private void OnInputKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                SubmitCurrent();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+            }
+        }
+
+        private void SubmitCurrent()
+        {
+            if (isBusy) return;
+            string text = txtInput.Text.Trim();
+            if (text.Length == 0) return;
+            txtInput.Text = "";
+            txtDetail.Visible = false;
+            txtDetail.Text = "";
+            ClientSize = new Size(340, 74);
+            UpdateRoundedRegion();
+            if (onSubmit != null) onSubmit(text, true);
+        }
+
+        public void SetBusy(bool busy)
+        {
+            isBusy = busy;
+            btnSend.Enabled = !busy;
+            btnSend.Text = busy ? "..." : "Send";
+        }
+
+        public void ShowDetailText(string detail)
+        {
+            if (string.IsNullOrEmpty(detail))
+            {
+                txtDetail.Visible = false;
+                ClientSize = new Size(340, 74);
+                UpdateRoundedRegion();
+                return;
+            }
+            txtDetail.Text = detail;
+            txtDetail.Visible = true;
+            ClientSize = new Size(340, 162);
+            UpdateRoundedRegion();
+        }
+
+        public void PositionNearAndFocus(float catX, float catY, float scale, Rectangle wa)
+        {
+            int x = (int)Math.Round(catX - Width * 0.5f);
+            int y = (int)Math.Round(catY - 76f * scale - Height - 14f);
+            if (y < wa.Top + 10)
+                y = Math.Min(wa.Bottom - Height - 10, (int)Math.Round(catY + 12f));
+            if (x < wa.Left + 10) x = wa.Left + 10;
+            if (x > wa.Right - Width - 10) x = wa.Right - Width - 10;
+            if (y > wa.Bottom - Height - 10) y = wa.Bottom - Height - 10;
+            Location = new Point(x, y);
+            Show();
+            BringToFront();
+            Activate();
+            txtInput.Focus();
+            txtInput.SelectAll();
+        }
+    }
+
     internal class VoiceWakeHelper : IDisposable
     {
         private readonly Control marshalControl;
@@ -3177,7 +3421,7 @@ namespace MinkyDesktopCat
             {
                 sf.Alignment = StringAlignment.Near;
                 sf.LineAlignment = StringAlignment.Center;
-                SizeF textSz = hasText ? g.MeasureString(AgentBubbleText, bf, (int)Math.Round(220f * dpiScale), sf) : SizeF.Empty;
+                SizeF textSz = hasText ? g.MeasureString(AgentBubbleText, bf, (int)Math.Round(250f * dpiScale), sf) : SizeF.Empty;
                 int tw = hasText ? (int)Math.Ceiling(textSz.Width) : 0;
                 int th = hasText ? (int)Math.Ceiling(textSz.Height) : 0;
                 int contentW = tw + gap + iconSize;
@@ -3470,8 +3714,13 @@ namespace MinkyDesktopCat
         private bool isTtsSpeaking = false;
         private float ttsResumeDelay = 0f;
         private int wakePreviewCounter = 0;
-        private const int WakeHotKeyId = 0x4D4B; // Alt+M global hotkey
+        private readonly AiRouter aiRouter = new AiRouter();
+        private AskMinkyForm askForm;
+        private bool isAiTurnActive = false;
+        private const int WakeHotKeyId = 1; // Alt+M global hotkey
+        private const int ChatHotKeyId = 2; // Ctrl+Alt+M global hotkey
         private bool hotKeyRegistered = false;
+        private bool chatHotKeyRegistered = false;
         private string wakeStatusNote = "";
         private readonly FxOverlay fx = new FxOverlay();
         private readonly Random rng = new Random();
@@ -3803,6 +4052,7 @@ namespace MinkyDesktopCat
             if (isDragging || state == CatState.Dragged) return true;
             if (state == CatState.Jump || state == CatState.Fall || state == CatState.Startled) return true;
             if (state == CatState.PounceCursor || state == CatState.GrabCursorRun || state == CatState.ParkourTraverse || state == CatState.WaveHi) return true;
+            if (isAiTurnActive || (fx != null && (fx.AgentBubbleAlpha > 0.02f || fx.AgentBubbleTimer > 0f))) return true;
             if (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5 || climbSubPhase == 6)) return true;
             return false;
         }
@@ -3881,6 +4131,7 @@ namespace MinkyDesktopCat
             trayMenu = new ContextMenuStrip();
 
             trayMenu.Items.Add("Call Minky Here", null, delegate { CallCatToCursor(); });
+            trayMenu.Items.Add("Ask Minky\u2026", null, delegate { OpenAskMinkyBox(); });
             trayMenu.Items.Add("Say Hi (Test Wave & Bubble)", null, delegate { TriggerWakeGreeting("tray"); });
             trayMenu.Items.Add("Hang on Active Window Edge", null, delegate { HangOnForegroundOrNearestWindow(); });
             trayMenu.Items.Add("Do Edge Parkour Loop", null, delegate { BeginEdgeParkourLoop(true); });
@@ -4186,17 +4437,190 @@ namespace MinkyDesktopCat
                 hotKeyRegistered = NativeMethods.RegisterHotKey(Handle, WakeHotKeyId, NativeMethods.MOD_ALT, NativeMethods.VK_M);
             }
             catch { hotKeyRegistered = false; }
+            try
+            {
+                chatHotKeyRegistered = NativeMethods.RegisterHotKey(Handle, ChatHotKeyId, NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, NativeMethods.VK_M);
+            }
+            catch { chatHotKeyRegistered = false; }
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == WakeHotKeyId)
+            if (m.Msg == NativeMethods.WM_HOTKEY)
             {
-                if (!isPausedFullscreen)
-                    TriggerWakeGreeting("hotkey");
-                return;
+                int id = m.WParam.ToInt32();
+                if (id == WakeHotKeyId)
+                {
+                    if (!isPausedFullscreen)
+                        TriggerWakeGreeting("hotkey");
+                    return;
+                }
+                if (id == ChatHotKeyId)
+                {
+                    if (!isPausedFullscreen)
+                        OpenAskMinkyBox();
+                    return;
+                }
             }
             base.WndProc(ref m);
+        }
+
+        private void OpenAskMinkyBox()
+        {
+            if (roomHidden || state == CatState.Hidden)
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                float s = settings.Scale;
+                roomHidden = false;
+                clipActive = false;
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+                catX = Clamp(catX, wa.Left + 80f * s, wa.Right - 80f * s);
+                catY = wa.Bottom;
+                SwitchState(CatState.Sit, 6f);
+            }
+            if (askForm == null || askForm.IsDisposed)
+            {
+                askForm = new AskMinkyForm(
+                    delegate(string q, bool fromTypedBox) { SubmitAiTextQuestion(q, fromTypedBox); },
+                    delegate { aiRouter.ClearHistory(); fx.ShowAgentBubble("Chat memory cleared!", 2.4f, false); },
+                    delegate { OpenAiSettingsDialog(); },
+                    delegate { StopOngoingTts(); });
+            }
+            askForm.PositionNearAndFocus(catX, catY, settings.Scale, Screen.PrimaryScreen.WorkingArea);
+        }
+
+        private void StopOngoingTts()
+        {
+            if (speechSynth != null)
+            {
+                try { speechSynth.SpeakAsyncCancelAll(); } catch { }
+            }
+            if (isTtsSpeaking)
+            {
+                isTtsSpeaking = false;
+                ttsResumeDelay = 0.35f;
+            }
+        }
+
+        private void SubmitAiTextQuestion(string question, bool fromTypedBox)
+        {
+            if (string.IsNullOrEmpty(question) || isAiTurnActive) return;
+            StopOngoingTts();
+
+            // 1. Check local zero-quota commands first!
+            AiResponse local = LocalCommandMatcher.TryMatch(question, statsHelper.CpuPercent, statsHelper.RamPercent);
+            if (local != null)
+            {
+                aiRouter.LastAiProvider = "local";
+                aiRouter.LastAiLatencyMs = 0;
+                HandleAiResponse(local, fromTypedBox);
+                return;
+            }
+
+            if (!settings.AiEnabled)
+            {
+                fx.ShowAgentBubble("Minky AI is turned off in AI Settings.", 3.5f, false);
+                return;
+            }
+
+            // 2. Route general question to AI fallback router (Gemini -> Groq -> OpenRouter)
+            isAiTurnActive = true;
+            if (askForm != null && !askForm.IsDisposed) askForm.SetBusy(true);
+            fx.ShowAgentBubble("Thinking\u2026", 14f, false);
+            happyBlinkTimer = 1.2f;
+            bool wantLong = fromTypedBox && LocalCommandMatcher.ShouldWantLongText(question);
+
+            aiRouter.AskTextAsync(settings, question, wantLong, statsHelper.CpuPercent, statsHelper.RamPercent, delegate(AiResponse res)
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isAiTurnActive = false;
+                            if (askForm != null && !askForm.IsDisposed) askForm.SetBusy(false);
+                            HandleAiResponse(res, fromTypedBox);
+                        }));
+                    }
+                    catch { isAiTurnActive = false; }
+                }
+                else
+                {
+                    isAiTurnActive = false;
+                }
+            });
+        }
+
+        private void HandleAiResponse(AiResponse res, bool fromTypedBox)
+        {
+            if (res == null) return;
+            string reply = AiRouter.CleanPlainText(res.Reply);
+            if (string.IsNullOrEmpty(reply)) reply = "Meow? I didn't catch that.";
+            float dur = Clamp(2.8f + reply.Length * 0.055f, 3.2f, 9.5f);
+            fx.ShowAgentBubble(reply, dur, false);
+
+            if (fromTypedBox && askForm != null && !askForm.IsDisposed && !string.IsNullOrEmpty(res.Detail))
+            {
+                askForm.ShowDetailText(res.Detail);
+                askForm.PositionNearAndFocus(catX, catY, settings.Scale, Screen.PrimaryScreen.WorkingArea);
+            }
+
+            if (res.Action == "mute")
+            {
+                StopOngoingTts();
+                settings.AiSpeakReplies = false;
+                settings.Save();
+                return;
+            }
+            if (res.Action == "unmute")
+            {
+                settings.AiSpeakReplies = true;
+                settings.Save();
+            }
+            if (res.Action == "clear_chat")
+            {
+                aiRouter.ClearHistory();
+            }
+
+            ExecuteAiAction(res.Action);
+
+            if (settings.AiSpeakReplies && res.Ok)
+                SpeakAgentReply(reply, true);
+            else if (res.Ok)
+                TrySpeak(CatVoiceKind.Trill, true);
+        }
+
+        private void ExecuteAiAction(string action)
+        {
+            if (string.IsNullOrEmpty(action) || action == "none" || action == "stats" || action == "clear_chat" || action == "mute" || action == "unmute")
+                return;
+            if (isDragging || state == CatState.Dragged) return;
+
+            if (action == "wave")
+            {
+                NativeMethods.POINT cp;
+                NativeMethods.GetCursorPos(out cp);
+                if (Math.Abs(cp.X - catX) > 20f * settings.Scale)
+                    RequestFacing(cp.X >= catX ? 1 : -1, false);
+                SwitchState(CatState.WaveHi, 2.4f);
+            }
+            else if (action == "nap") ForceNap();
+            else if (action == "zoomies") TriggerZoomies();
+            else if (action == "parkour") BeginEdgeParkourLoop(true);
+            else if (action == "steal_cursor") StealCursorNow();
+            else if (action == "hang") HangOnForegroundOrNearestWindow();
+            else if (action == "portal") TriggerEdgePortalNow();
+            else if (action == "yarn") TossYarnBall();
+            else if (action == "fish") DropFishTreat();
+            else if (action == "laser") StartLaserPlay();
+            else if (action == "tidy_icons")
+            {
+                int count = iconHelper.TidyUpIcons();
+                if (trayIcon != null)
+                    trayIcon.ShowBalloonTip(2000, "Minky", count > 0 ? ("Put " + count + " icon(s) back neatly!") : "No icons need tidying right now.", ToolTipIcon.Info);
+            }
         }
 
         private void OpenAiSettingsDialog()
@@ -4274,9 +4698,10 @@ namespace MinkyDesktopCat
             }
         }
 
-        private void SpeakAgentReply(string text)
+        private void SpeakAgentReply(string text, bool isAiReply)
         {
-            if (!settings.VoiceReplyEnabled || string.IsNullOrEmpty(text)) return;
+            bool allowed = isAiReply ? settings.AiSpeakReplies : settings.VoiceReplyEnabled;
+            if (!allowed || string.IsNullOrEmpty(text)) return;
             if (speechSynth == null)
             {
                 TrySpeak(CatVoiceKind.Trill, true);
@@ -4345,7 +4770,7 @@ namespace MinkyDesktopCat
                 fx.ShowAgentBubble("Hi!", 2.5f, true);
 
             if (settings.VoiceReplyEnabled)
-                SpeakAgentReply("Hi!");
+                SpeakAgentReply("Hi!", false);
             else
                 TrySpeak(CatVoiceKind.Trill, true);
         }
@@ -4357,6 +4782,16 @@ namespace MinkyDesktopCat
             {
                 try { NativeMethods.UnregisterHotKey(Handle, WakeHotKeyId); } catch { }
                 hotKeyRegistered = false;
+            }
+            if (chatHotKeyRegistered)
+            {
+                try { NativeMethods.UnregisterHotKey(Handle, ChatHotKeyId); } catch { }
+                chatHotKeyRegistered = false;
+            }
+            if (askForm != null && !askForm.IsDisposed)
+            {
+                try { askForm.Close(); askForm.Dispose(); } catch { }
+                askForm = null;
             }
             if (speechSynth != null)
             {
@@ -5137,10 +5572,11 @@ namespace MinkyDesktopCat
                 string voiceInfo = (voiceWake != null)
                     ? ("Voice: " + voiceWake.StatusText + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
                     : "Voice: Off";
+                string aiInfo = "AI: " + aiRouter.LastAiProvider + (aiRouter.LastAiLatencyMs > 0 ? (" (" + aiRouter.LastAiLatencyMs + "ms)") : "");
                 string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : ((wakeStatusNote.Length > 0) ? (" | " + wakeStatusNote) : "");
                 fx.DebugText = string.Format(
-                    "{0} | State: {1} | Last: {2}{8}\n{9}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
-                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo);
+                    "{0} | State: {1} | Last: {2}{8}\n{9} | {10}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo, aiInfo);
             }
             else
             {
