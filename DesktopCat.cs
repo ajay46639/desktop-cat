@@ -258,6 +258,9 @@ namespace MinkyDesktopCat
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+        [DllImport("winmm.dll", CharSet = CharSet.Auto)]
+        public static extern int mciSendString(string command, StringBuilder returnValue, int returnLength, IntPtr winHandle);
+
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern bool UpdateLayeredWindow(
             IntPtr hwnd,
@@ -2544,6 +2547,122 @@ namespace MinkyDesktopCat
         }
     }
 
+    internal class VoiceRecorder : IDisposable
+    {
+        private const string Alias = "minkyrec";
+        private bool isRecording = false;
+        private readonly object syncLock = new object();
+
+        public bool IsRecording
+        {
+            get { lock (syncLock) { return isRecording; } }
+        }
+
+        public bool StartRecording()
+        {
+            lock (syncLock)
+            {
+                AbortInternal();
+                try
+                {
+                    if (NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero) != 0)
+                        return false;
+
+                    // Try 16kHz 16-bit mono PCM; fall back cleanly to default format if driver rejects strict parameters
+                    int r1 = NativeMethods.mciSendString("set " + Alias + " bitspersample 16", null, 0, IntPtr.Zero);
+                    int r2 = NativeMethods.mciSendString("set " + Alias + " channels 1", null, 0, IntPtr.Zero);
+                    int r3 = NativeMethods.mciSendString("set " + Alias + " samplespersec 16000", null, 0, IntPtr.Zero);
+                    if (r1 != 0 || r2 != 0 || r3 != 0)
+                    {
+                        NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
+                        if (NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero) != 0)
+                            return false;
+                    }
+                    NativeMethods.mciSendString("set " + Alias + " time format ms", null, 0, IntPtr.Zero);
+                    if (NativeMethods.mciSendString("record " + Alias, null, 0, IntPtr.Zero) != 0)
+                    {
+                        NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
+                        return false;
+                    }
+                    isRecording = true;
+                    return true;
+                }
+                catch
+                {
+                    AbortInternal();
+                    return false;
+                }
+            }
+        }
+
+        public bool TryGetLevel(out int level)
+        {
+            level = 0;
+            lock (syncLock)
+            {
+                if (!isRecording) return false;
+                try
+                {
+                    StringBuilder sb = new StringBuilder(64);
+                    int rc = NativeMethods.mciSendString("status " + Alias + " level", sb, sb.Capacity, IntPtr.Zero);
+                    if (rc != 0) return false;
+                    int parsed;
+                    if (int.TryParse(sb.ToString().Trim(), out parsed))
+                    {
+                        level = parsed;
+                        return true;
+                    }
+                }
+                catch { }
+                return false;
+            }
+        }
+
+        public bool StopAndSave(string outputPath)
+        {
+            lock (syncLock)
+            {
+                if (!isRecording) return false;
+                isRecording = false;
+                try
+                {
+                    NativeMethods.mciSendString("stop " + Alias, null, 0, IntPtr.Zero);
+                    string saveCmd = "save " + Alias + " \"" + outputPath + "\"";
+                    int rc = NativeMethods.mciSendString(saveCmd, null, 0, IntPtr.Zero);
+                    NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
+                    if (rc != 0 || !File.Exists(outputPath)) return false;
+                    FileInfo fi = new FileInfo(outputPath);
+                    return fi.Length > 1000;
+                }
+                catch
+                {
+                    try { NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero); } catch { }
+                    return false;
+                }
+            }
+        }
+
+        public void Abort()
+        {
+            lock (syncLock)
+            {
+                AbortInternal();
+            }
+        }
+
+        private void AbortInternal()
+        {
+            try { NativeMethods.mciSendString("stop " + Alias, null, 0, IntPtr.Zero); } catch { }
+            try { NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero); } catch { }
+            isRecording = false;
+        }
+
+        public void Dispose()
+        {
+            Abort();
+        }
+    }
+
     internal class VoiceWakeHelper : IDisposable
     {
         private readonly Control marshalControl;
@@ -3715,8 +3834,18 @@ namespace MinkyDesktopCat
         private float ttsResumeDelay = 0f;
         private int wakePreviewCounter = 0;
         private readonly AiRouter aiRouter = new AiRouter();
+        private readonly VoiceRecorder voiceRecorder = new VoiceRecorder();
         private AskMinkyForm askForm;
         private bool isAiTurnActive = false;
+        private bool waitingForRecHandoff = false;
+        private bool isRecordingVoiceQuestion = false;
+        private float recHandoffTimer = 0f;
+        private float recElapsed = 0f;
+        private float recSilenceTimer = 0f;
+        private float recPollTimer = 0f;
+        private bool recSawSpeech = false;
+        private bool recLevelSupported = true;
+        private string recTempWavPath = "";
         private const int WakeHotKeyId = 1; // Alt+M global hotkey
         private const int ChatHotKeyId = 2; // Ctrl+Alt+M global hotkey
         private bool hotKeyRegistered = false;
@@ -4727,6 +4856,15 @@ namespace MinkyDesktopCat
         private void TriggerWakeGreeting(string source)
         {
             if (isDragging || state == CatState.Dragged) return;
+
+            // Pressing Alt+M again while recording submits the clip immediately!
+            if (isRecordingVoiceQuestion && source == "hotkey")
+            {
+                FinishVoiceRecordingAndSubmit();
+                return;
+            }
+            if (isAiTurnActive || waitingForRecHandoff || isRecordingVoiceQuestion) return;
+
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             float s = settings.Scale;
 
@@ -4759,7 +4897,20 @@ namespace MinkyDesktopCat
             else
                 fx.AddParticle(ParticleKind.Note, catX - facing * 12f * s, catY - 56f * s, -facing * 10f, -28f, 1.2f, 10f, Color.FromArgb(255, 158, 58));
 
-            // Alternate across the 3 crisp Phase 1 preview styles
+            // If AI voice questions are enabled and at least one API key is configured, capture a short spoken question!
+            if (settings.AiEnabled && settings.AiVoiceQuestionEnabled && settings.HasAnyAiKey() && source != "tray")
+            {
+                StopOngoingTts();
+                if (voiceWake != null) voiceWake.Pause();
+                TrySpeak(CatVoiceKind.Trill, true);
+                fx.ShowAgentBubble("Listening\u2026", 8.0f, false);
+                isAiTurnActive = true;
+                waitingForRecHandoff = true;
+                recHandoffTimer = 0.16f;
+                return;
+            }
+
+            // Otherwise keep the exact fast v2.0.0 WaveHi + "Hi!" greeting!
             int mode = wakePreviewCounter % 3;
             wakePreviewCounter++;
             if (mode == 0)
@@ -4773,6 +4924,82 @@ namespace MinkyDesktopCat
                 SpeakAgentReply("Hi!", false);
             else
                 TrySpeak(CatVoiceKind.Trill, true);
+        }
+
+        private void FinishVoiceRecordingAndSubmit()
+        {
+            if (!isRecordingVoiceQuestion) return;
+            isRecordingVoiceQuestion = false;
+            string wavPath = recTempWavPath;
+            recTempWavPath = "";
+            if (string.IsNullOrEmpty(wavPath))
+                wavPath = Path.Combine(Path.GetTempPath(), "minky_q_" + Guid.NewGuid().ToString("N") + ".wav");
+
+            byte[] wavBytes = null;
+            bool ok = false;
+            try
+            {
+                ok = voiceRecorder.StopAndSave(wavPath);
+                if (ok)
+                    wavBytes = File.ReadAllBytes(wavPath);
+            }
+            catch
+            {
+                ok = false;
+                wavBytes = null;
+            }
+            finally
+            {
+                try { if (File.Exists(wavPath)) File.Delete(wavPath); } catch { }
+            }
+
+            if (!ok || wavBytes == null || wavBytes.Length <= 1000)
+            {
+                isAiTurnActive = false;
+                fx.ShowAgentBubble("Didn't catch that.", 2.6f, false);
+                ttsResumeDelay = 0.35f;
+                return;
+            }
+
+            fx.ShowAgentBubble("Thinking\u2026", 14.0f, false);
+            aiRouter.AskAudioAsync(settings, wavBytes, statsHelper.CpuPercent, statsHelper.RamPercent, delegate(AiResponse res)
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isAiTurnActive = false;
+                            HandleAiResponse(res, false);
+                            if (!isTtsSpeaking)
+                                ttsResumeDelay = 0.35f;
+                        }));
+                    }
+                    catch
+                    {
+                        isAiTurnActive = false;
+                        ttsResumeDelay = 0.35f;
+                    }
+                }
+                else
+                {
+                    isAiTurnActive = false;
+                }
+            });
+        }
+
+        private void AbortVoiceRecording()
+        {
+            waitingForRecHandoff = false;
+            isRecordingVoiceQuestion = false;
+            recHandoffTimer = 0f;
+            voiceRecorder.Abort();
+            if (!string.IsNullOrEmpty(recTempWavPath))
+            {
+                try { if (File.Exists(recTempWavPath)) File.Delete(recTempWavPath); } catch { }
+                recTempWavPath = "";
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -4800,6 +5027,7 @@ namespace MinkyDesktopCat
                 try { speechSynth.Dispose(); } catch { }
                 speechSynth = null;
             }
+            AbortVoiceRecording();
             if (voiceWake != null)
             {
                 voiceWake.Dispose();
@@ -4990,6 +5218,8 @@ namespace MinkyDesktopCat
                     if (isPausedFullscreen)
                     {
                         if (state == CatState.GrabCursorRun) ReleaseCursorGrab(false);
+                        AbortVoiceRecording();
+                        isAiTurnActive = false;
                         if (voiceWake != null) voiceWake.Pause();
                         Visible = false;
                         fx.Visible = false;
@@ -5044,11 +5274,69 @@ namespace MinkyDesktopCat
             if (voicePurrCooldown > 0f) voicePurrCooldown -= dt;
             if (voicePeekCooldown > 0f) voicePeekCooldown -= dt;
             if (voiceWakeCooldown > 0f) voiceWakeCooldown -= dt;
-            if (!isTtsSpeaking && ttsResumeDelay > 0f)
+            if (!isTtsSpeaking && !isAiTurnActive && !isRecordingVoiceQuestion && !waitingForRecHandoff && ttsResumeDelay > 0f)
             {
                 ttsResumeDelay -= dt;
                 if (ttsResumeDelay <= 0f && voiceWake != null && settings.VoiceWakeEnabled && !isPausedFullscreen)
                     voiceWake.Resume();
+            }
+            if (waitingForRecHandoff)
+            {
+                recHandoffTimer -= dt;
+                if (recHandoffTimer <= 0f)
+                {
+                    waitingForRecHandoff = false;
+                    recTempWavPath = Path.Combine(Path.GetTempPath(), "minky_q_" + Guid.NewGuid().ToString("N") + ".wav");
+                    if (voiceRecorder.StartRecording())
+                    {
+                        isRecordingVoiceQuestion = true;
+                        recElapsed = 0f;
+                        recSilenceTimer = 0f;
+                        recPollTimer = 0.12f;
+                        recSawSpeech = false;
+                        recLevelSupported = true;
+                    }
+                    else
+                    {
+                        isAiTurnActive = false;
+                        fx.ShowAgentBubble("Mic unavailable.", 2.6f, false);
+                        ttsResumeDelay = 0.35f;
+                    }
+                }
+            }
+            else if (isRecordingVoiceQuestion)
+            {
+                recElapsed += dt;
+                recPollTimer -= dt;
+                if (recPollTimer <= 0f)
+                {
+                    recPollTimer = 0.12f;
+                    int lvl;
+                    if (recLevelSupported && voiceRecorder.TryGetLevel(out lvl))
+                    {
+                        if (lvl >= 18)
+                        {
+                            recSawSpeech = true;
+                            recSilenceTimer = 0f;
+                        }
+                        else if (recSawSpeech && lvl < 14)
+                        {
+                            recSilenceTimer += 0.12f;
+                            if (recSilenceTimer >= 1.2f)
+                            {
+                                FinishVoiceRecordingAndSubmit();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        recLevelSupported = false;
+                    }
+                }
+                if (isRecordingVoiceQuestion && recElapsed >= (recLevelSupported ? 6.0f : 5.5f))
+                {
+                    FinishVoiceRecordingAndSubmit();
+                }
             }
             if (turnCooldown > 0f) turnCooldown -= dt;
             if (happyBlinkTimer > 0f) happyBlinkTimer -= dt;
