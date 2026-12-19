@@ -47,13 +47,14 @@ cd desktop-cat
 - **Desktop Home bias (~75–80%):** Mostly patrols, loafs, and naps along your taskbar and desktop icons, visiting open windows for short adventures.
 - **Strict small-window climbing:** Only climbs onto small restored floating windows (`!IsZoomed`, within `82%` width / `85%` height, with top headroom and unoccluded edges) — never climbs onto maximized, fullscreen, or snapped full-height windows.
 - **True Z-order occlusion & room ownership:**
-  - Switching apps naturally occludes Minky behind the window on top (and passes mouse clicks cleanly through to your apps).
+  - Switching apps naturally occludes Minky behind the window on top (and passes mouse clicks cleanly through to your apps), while **dragging, jumping, falling, pouncing, and cursor grabs stay clearly visible above open windows**.
   - Minimizing Minky's active window makes it **vanish with that window** — restoring it within ~25–40s wakes Minky right back inside; leaving it minimized slips Minky quietly back to Desktop Home.
 - **4-edge border entry:** Peeks and slips into windows from the **left, right, top, or bottom** edge using pixel-exact clipping against `DWMWA_EXTENDED_FRAME_BOUNDS`.
 
 ### 🐈 Real Feline Physics & Behavior
 - **Zero fake levitation:** Every jump is a true 3-phase ballistic parabola (**crouch anticipation → gravity arc → landing recovery**).
-- **Top-edge hanging & run-up climbing:** Walks back for a runway, crouches, sprints into an edge-support kick against a small window's border, climbs paw-over-paw, hangs off the top edge (`HangEdge`) with dangling paws & pendulum swing, then mantles up or jumps off.
+- **Top-edge & tab-bar hanging + run-up climbing:** Walks back for a runway, crouches, sprints into an edge-support kick against a small window's border, climbs paw-over-paw, hangs with both front paws (`HangEdge`) off small window lips or maximized browser/app tab bars with dangling paws, contact shadows, subtle re-grips & pendulum swing, then mantles up (small windows), jumps off, or drops safely.
+- **Smooth natural turning:** Eased pivot turns with velocity braking and cursor-crossing deadzone hysteresis prevent instant mirror flips or ping-ponging.
 - **Natural formant cat voices:** In-memory 22050 Hz PCM formant synthesis (soft meows, trills, purrs, sleepy sighs, squeaks) with non-overlapping playback and long contextual cooldowns.
 - **4 cozy sleep poses:** Curled cinnamon roll, loaf nap, chin-down flat nap, and belly stretch — with gentle breathing, occasional ear twitches, dream paw flicks, and sparse `z` bubbles.
 - **Anti-repetition Utility AI:** Internal drives (*sleepiness*, *curiosity*, *playfulness*, *mischief*) + per-action cooldowns + 5-action history buffer keep behavior organic and unrepetitive.
@@ -61,6 +62,7 @@ cd desktop-cat
 ### 🖱️ Mouse & Mischief Interactions
 - **Radius neck-pivoted head & ear tracking:** Head rotates smoothly around the neck joint (`-26°..+22°`), ears swivel, and pupils track your cursor within `42–360px` (turning around smoothly if your cursor stays behind it).
 - **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Minky locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
+- **Playful cursor grab-and-run:** Occasionally stalks, runs up, leaps over any desktop area or open window, carries your cursor in its paws for `3–5s`, then brakes smoothly and drops it cleanly. Press `Escape`, click a mouse button, or pull your cursor away hard (`>110px`) to release immediately (`grabcursor=1` in `settings.ini`; zero `ClipCursor`).
 - **Hover CPU & RAM tag:** Hovering briefly over Minky displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
@@ -76,6 +78,8 @@ cd desktop-cat
 | Action / Setting | Description |
 | --- | --- |
 | **Call Minky Here** | Drops Minky right above your cursor |
+| **Hang on Active Window Edge** | Hangs Minky by its front paws from the active/nearest window top lip or browser tab bar |
+| **Steal My Cursor!** | Triggers an on-demand cursor grab-and-run sequence (`Escape` or pull away to drop) |
 | **Drop Fish Treat** | Drops a fish treat for Minky to eat |
 | **Toss Yarn Ball** | Launches a bouncy yarn ball across the desktop & window roofs |
 | **Laser Dot Play (12s)** | Spawns a moving red laser dot to chase and leap after |
@@ -83,6 +87,7 @@ cd desktop-cat
 | **Personality Mood** | *Natural Cat (Balanced)*, *Sleepy Loaf*, or *Playful Hunter* |
 | **Mischief Mode** | Toggle icon nudging, bell taps (`Win+N`), and mug knocking |
 | **Elusive Mode** | Toggle dodging direct grab attempts |
+| **Allow Cursor Grabbing** | Toggle cursor grab-and-run (`grabcursor=1` in `%APPDATA%\MinkyCat\settings.ini`) |
 | **Meow Voice (Natural)** | In-memory 22050 Hz formant-synthesized cat voices (ON by default, infrequent) |
 | **Show CPU/RAM Tag on Hover** | Toggle compact `CPU xx%  RAM xx%` hover pill tag (ON by default) |
 | **Pause in Fullscreen Apps** | Automatically hides & pauses during games or fullscreen video |

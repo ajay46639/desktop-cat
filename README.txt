@@ -27,13 +27,15 @@ WHAT MINKY DOES
     (curled cinnamon roll, loaf nap, chin-down flat, and belly stretch) with subtle breathing,
     ear twitches, and dream paw flicks.
   - Real feline physics: true 3-phase parabolic jumps (crouch, gravity arc, landing balance),
-    top-edge hanging (HangEdge) with front paws & damped pendulum swing + jump-off/drop
-    exits, and multi-phase climbing (run-up -> sprint -> edge-support kick -> paw-over-paw
-    ascent -> roof hang -> mantle up) onto small restored floating windows (never maximized,
-    snapped full-height, or off-screen windows).
+    smooth eased turn-around pivots with cursor-crossing deadzone hysteresis, front-paw
+    window/tab-bar edge hanging (HangEdge) on both small floating windows and maximized
+    browser/app tab strips (with contact shadows, re-grips, pendulum swing, and jump-off/drop
+    exits), and multi-phase climbing (run-up -> sprint -> edge-support kick -> paw-over-paw
+    ascent -> roof hang -> mantle up) onto small restored floating windows.
   - True per-window room ownership & Z-order occlusion: switching apps naturally occludes
-    Minky behind foreground windows (with automatic click-through), and minimizing a
-    room window makes Minky vanish with it (waking inside if restored soon, or slipping
+    Minky behind foreground windows (with automatic click-through), while dragging, jumping,
+    falling, pouncing, and cursor grabs stay clearly visible above open windows. Minimizing
+    a room window makes Minky vanish with it (waking inside if restored soon, or slipping
     back to Desktop Home).
   - Enters open windows from any unoccluded edge (left, right, top, or bottom) using crisp
     border clipping, visits briefly, then slips back to Desktop Home.
@@ -55,6 +57,9 @@ WHAT MINKY DOES
   - Stable-cursor pounce: leave your mouse still in range (~1.8-3.6s) and Minky may
     lock on, step back if tight, butt-wiggle, sprint run-up, and launch a parabolic pounce
     (showing "?" if you move the cursor mid-air).
+  - Cursor grab-and-run: stalks, runs up, leaps over desktop or any open window, carries
+    your cursor for 3-5s, then brakes and releases it cleanly. Press Escape, click a mouse
+    button, or pull away (>110px) to drop immediately (grabcursor=1 in settings.ini; no ClipCursor).
   - Hover CPU/RAM tag: hovering briefly over Minky displays a compact "CPU xx%  RAM xx%"
     pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
     GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
@@ -63,9 +68,9 @@ WHAT MINKY DOES
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
     or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
-  - Call Minky Here / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Call Minky Here / Hang on Active Window Edge / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
-  - Toggles: Mischief Mode, Elusive Mode, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
+  - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
     Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
     Tidy Up Nudged Icons, Debug / Behavior Info, Exit.
 
