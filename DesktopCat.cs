@@ -2558,34 +2558,27 @@ namespace MinkyDesktopCat
             get { lock (syncLock) { return isRecording; } }
         }
 
+        public int LastErrorCode = 0;
+
         public bool StartRecording()
         {
             lock (syncLock)
             {
                 AbortInternal();
+                LastErrorCode = 0;
                 try
                 {
-                    if (NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero) != 0)
-                        return false;
+                    // Attempt 1: explicit complete 16kHz 16-bit mono PCM WAVEFORMATEX
+                    if (TryOpenAndRecord(true))
+                        return true;
 
-                    // Try 16kHz 16-bit mono PCM; fall back cleanly to default format if driver rejects strict parameters
-                    int r1 = NativeMethods.mciSendString("set " + Alias + " bitspersample 16", null, 0, IntPtr.Zero);
-                    int r2 = NativeMethods.mciSendString("set " + Alias + " channels 1", null, 0, IntPtr.Zero);
-                    int r3 = NativeMethods.mciSendString("set " + Alias + " samplespersec 16000", null, 0, IntPtr.Zero);
-                    if (r1 != 0 || r2 != 0 || r3 != 0)
-                    {
-                        NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
-                        if (NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero) != 0)
-                            return false;
-                    }
-                    NativeMethods.mciSendString("set " + Alias + " time format ms", null, 0, IntPtr.Zero);
-                    if (NativeMethods.mciSendString("record " + Alias, null, 0, IntPtr.Zero) != 0)
-                    {
-                        NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
-                        return false;
-                    }
-                    isRecording = true;
-                    return true;
+                    // Attempt 2: fall back cleanly to Windows default waveaudio format if driver rejected 16kHz PCM on record
+                    AbortInternal();
+                    if (TryOpenAndRecord(false))
+                        return true;
+
+                    AbortInternal();
+                    return false;
                 }
                 catch
                 {
@@ -2593,6 +2586,37 @@ namespace MinkyDesktopCat
                     return false;
                 }
             }
+        }
+
+        private bool TryOpenAndRecord(bool explicit16kPcm)
+        {
+            int rc = NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero);
+            if (rc != 0)
+            {
+                LastErrorCode = rc;
+                return false;
+            }
+            if (explicit16kPcm)
+            {
+                // Note: some Windows MCI drivers return rc=282 on bytespersec after auto-computing it;
+                // rely on 'record' return code below to decide whether to fall back to default waveaudio format.
+                NativeMethods.mciSendString("set " + Alias + " format tag pcm", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " alignment 2", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " bitspersample 16", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " channels 1", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " samplespersec 16000", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " bytespersec 32000", null, 0, IntPtr.Zero);
+            }
+            NativeMethods.mciSendString("set " + Alias + " time format ms", null, 0, IntPtr.Zero);
+            rc = NativeMethods.mciSendString("record " + Alias, null, 0, IntPtr.Zero);
+            if (rc != 0)
+            {
+                LastErrorCode = rc;
+                return false;
+            }
+            isRecording = true;
+            LastErrorCode = 0;
+            return true;
         }
 
         public bool TryGetLevel(out int level)
@@ -5299,6 +5323,7 @@ namespace MinkyDesktopCat
                     else
                     {
                         isAiTurnActive = false;
+                        wakeStatusNote = "Mic error rc=" + voiceRecorder.LastErrorCode;
                         fx.ShowAgentBubble("Mic unavailable.", 2.6f, false);
                         ttsResumeDelay = 0.35f;
                     }
