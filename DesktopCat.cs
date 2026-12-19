@@ -2030,6 +2030,9 @@ namespace MinkyDesktopCat
         private float catX, catY;      // bottom-center feet coordinate on screen
         private float vx, vy;
         private int facing = 1;        // +1 right, -1 left
+        private float visualFacing = 1f; // Smooth eased facing (-1..+1) for natural pivot turns
+        private float turnCooldown = 0f;
+        private bool cursorFollowPaused = false;
         private CatState state = CatState.Walk;
         private float stateTimer = 3.0f;
         private float animTime = 0f;
@@ -2256,6 +2259,22 @@ namespace MinkyDesktopCat
                               NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
                 return cp;
             }
+        }
+
+        private void RequestFacing(int desiredFacing, bool immediate)
+        {
+            int target = (desiredFacing >= 0) ? 1 : -1;
+            if (immediate)
+            {
+                facing = target;
+                visualFacing = target;
+                turnCooldown = 0f;
+                return;
+            }
+            if (target == facing) return;
+            if (turnCooldown > 0f) return;
+            facing = target;
+            turnCooldown = 0.35f;
         }
 
         private bool ShouldBypassWindowOcclusion()
@@ -2833,6 +2852,7 @@ namespace MinkyDesktopCat
             if (voicePurrCooldown > 0f) voicePurrCooldown -= dt;
             if (voicePeekCooldown > 0f) voicePeekCooldown -= dt;
             if (voiceWakeCooldown > 0f) voiceWakeCooldown -= dt;
+            if (turnCooldown > 0f) turnCooldown -= dt;
             if (happyBlinkTimer > 0f) happyBlinkTimer -= dt;
             if (slowBlinkTimer > 0f) slowBlinkTimer -= dt;
             if (sleepPeekTimer > 0f) sleepPeekTimer -= dt;
@@ -3066,14 +3086,20 @@ namespace MinkyDesktopCat
                 desiredTrackW = 0.35f;
             }
 
+            // Smooth visualFacing pivot easing (~0.22-0.28s) so turns never snap-mirror in 1 frame
+            float kTurn = 1f - (float)Math.Exp(-10.5 * dt);
+            visualFacing += (facing - visualFacing) * kTurn;
+            if (Math.Abs(facing - visualFacing) < 0.01f) visualFacing = facing;
+
             if (!cursorOccluded && desiredTrackW > 0.6f && !isDragging && !isCursorFollowing &&
                 (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf || state == CatState.SwatCursor) &&
-                distNeck >= minTrackR && distNeck <= maxTrackR && localDx < -18f * sScale)
+                distNeck >= minTrackR && distNeck <= maxTrackR &&
+                Math.Abs(cp.X - catX) > 28f * sScale && localDx < -28f * sScale)
             {
                 cursorBehindTimer += dt;
                 if (cursorBehindTimer > 0.55f)
                 {
-                    facing = -facing;
+                    RequestFacing(-facing, false);
                     cursorBehindTimer = 0f;
                     localDx = -localDx;
                 }
@@ -3099,6 +3125,12 @@ namespace MinkyDesktopCat
                 targetGazeX = Clamp(localDx / (140f * sScale), -1f, 1f) * activeW;
                 targetGazeY = Clamp(rawDy / (140f * sScale), -1f, 1f) * activeW;
             }
+            if (Math.Abs(visualFacing) < 0.85f)
+            {
+                // Head leads slightly into the new facing direction so the body follows naturally
+                targetShiftX += 2.2f * (1f - Math.Abs(visualFacing));
+                targetGazeX = Clamp(targetGazeX + 0.35f, -1f, 1f);
+            }
 
             float kHead = 1f - (float)Math.Exp(-10.0 * dt);
             float kGaze = 1f - (float)Math.Exp(-14.0 * dt);
@@ -3110,8 +3142,10 @@ namespace MinkyDesktopCat
             gazeX += (targetGazeX - gazeX) * kGaze;
             gazeY += (targetGazeY - gazeY) * kGaze;
 
-            // Tail balance counters horizontal motion
+            // Tail balance counters horizontal motion and follows through mid-turn pivots
             float targetTailBal = Clamp(-vx * 0.04f, -12f, 12f);
+            if (Math.Abs(visualFacing) < 0.55f)
+                targetTailBal = (facing > 0 ? -9f : 9f);
             tailBalanceOffset += (targetTailBal - tailBalanceOffset) * Math.Min(1f, dt * 6f);
 
             // Squash & stretch elastic recovery
@@ -3215,7 +3249,8 @@ namespace MinkyDesktopCat
                 {
                     cursorNoticeCooldown = 8f;
                     curiosity = Math.Min(100f, curiosity + 14f);
-                    facing = cp.X >= catX ? 1 : -1;
+                    if (Math.Abs(cp.X - catX) > 28f * settings.Scale)
+                        RequestFacing(cp.X >= catX ? 1 : -1, false);
                     if (dCursor < 95f && cp.Y < catY - 28f * settings.Scale && cp.Y > catY - 120f * settings.Scale)
                     {
                         SwitchState(CatState.SwatCursor, 2.6f);
@@ -3421,7 +3456,8 @@ namespace MinkyDesktopCat
 
                 case CatState.Walk:
                     {
-                        float speed = 64f * settings.Scale;
+                        float s = settings.Scale;
+                        float speed = 64f * s;
                         if (isCursorFollowing)
                         {
                             cursorFollowTimer -= dt;
@@ -3431,7 +3467,42 @@ namespace MinkyDesktopCat
                             if (cursorFollowTimer <= 0f)
                             {
                                 isCursorFollowing = false;
+                                cursorFollowPaused = false;
                                 SwitchState(CatState.Sit, (float)rng.Next(8, 18));
+                                break;
+                            }
+
+                            float cursorDx = Math.Abs(cp.X - catX);
+                            if (cursorFollowPaused)
+                            {
+                                vx = 0f;
+                                if (cp.Y < catY - 35f * s && cp.Y > catY - 125f * s && rng.NextDouble() < 0.015)
+                                {
+                                    isCursorFollowing = false;
+                                    cursorFollowPaused = false;
+                                    SwitchState(CatState.SwatCursor, 2.6f);
+                                    break;
+                                }
+                                if (cursorDx > 40f * s)
+                                {
+                                    cursorFollowPaused = false;
+                                    RequestFacing(cp.X >= catX ? 1 : -1, false);
+                                }
+                                else
+                                {
+                                    break;
+                                }
+                            }
+                            else if (cursorDx <= 26f * s)
+                            {
+                                cursorFollowPaused = true;
+                                vx = 0f;
+                                if (cp.Y < catY - 35f * s && cp.Y > catY - 125f * s && rng.NextDouble() < 0.35)
+                                {
+                                    isCursorFollowing = false;
+                                    cursorFollowPaused = false;
+                                    SwitchState(CatState.SwatCursor, 2.6f);
+                                }
                                 break;
                             }
                         }
@@ -3442,10 +3513,12 @@ namespace MinkyDesktopCat
                             if (HandleApproachArrival()) break;
                             if (isCursorFollowing)
                             {
-                                facing = cp.X >= catX ? 1 : -1;
-                                if (cp.Y < catY - 35f * settings.Scale && cp.Y > catY - 125f * settings.Scale && rng.NextDouble() < 0.35)
+                                cursorFollowPaused = true;
+                                vx = 0f;
+                                if (cp.Y < catY - 35f * s && cp.Y > catY - 125f * s && rng.NextDouble() < 0.35)
                                 {
                                     isCursorFollowing = false;
+                                    cursorFollowPaused = false;
                                     SwitchState(CatState.SwatCursor, 2.6f);
                                     break;
                                 }
@@ -3464,10 +3537,13 @@ namespace MinkyDesktopCat
                             break;
                         }
 
-                        facing = dx >= 0 ? 1 : -1;
-                        vx = facing * speed;
+                        if (!isCursorFollowing || Math.Abs(dx) > 40f * s)
+                            RequestFacing(dx >= 0 ? 1 : -1, false);
+                        float arriveEase = Clamp(Math.Abs(dx) / (50f * s), 0.25f, 1f);
+                        float turnBrake = Math.Max(0.15f, Math.Abs(visualFacing));
+                        vx = facing * speed * arriveEase * turnBrake;
                         catX += vx * dt;
-                        walkDist += speed * dt;
+                        walkDist += Math.Abs(vx) * dt;
                         pawPrintTimer -= dt;
                         if (pawPrintTimer <= 0f && rng.NextDouble() < 0.35)
                         {
@@ -3502,9 +3578,10 @@ namespace MinkyDesktopCat
                 case CatState.Run:
                     {
                         float speed = 225f * settings.Scale;
-                        vx = facing * speed;
+                        float turnBrake = Math.Max(0.15f, Math.Abs(visualFacing));
+                        vx = facing * speed * turnBrake;
                         catX += vx * dt;
-                        walkDist += speed * dt * 1.4f;
+                        walkDist += Math.Abs(vx) * dt * 1.4f;
                         pawPrintTimer -= dt;
                         if (pawPrintTimer <= 0f)
                         {
@@ -4191,7 +4268,8 @@ namespace MinkyDesktopCat
                         if (pouncePhase == 0)
                         {
                             // LockOn (~0.35-0.55s)
-                            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
+                            if (Math.Abs(pounceTargetSpot.X - catX) > 28f * s)
+                                RequestFacing((pounceTargetSpot.X >= catX) ? 1 : -1, false);
                             squashX = 1.08f; squashY = 0.92f;
                             pounceTimer -= dt;
                             if (pounceTimer <= 0f)
@@ -4250,11 +4328,12 @@ namespace MinkyDesktopCat
                         else if (pouncePhase == 3)
                         {
                             // SprintRunUp: explosive 40-75px run-up toward cursor X
-                            facing = (pounceTargetSpot.X >= catX) ? 1 : -1;
-                            float spd = 235f * s;
+                            if (Math.Abs(pounceTargetSpot.X - catX) > 28f * s)
+                                RequestFacing((pounceTargetSpot.X >= catX) ? 1 : -1, false);
+                            float spd = 235f * s * Math.Max(0.15f, Math.Abs(visualFacing));
                             vx = facing * spd;
                             catX = Clamp(catX + vx * dt, surfMinX, surfMaxX);
-                            walkDist += spd * dt * 1.4f;
+                            walkDist += Math.Abs(vx) * dt * 1.4f;
                             pounceTimer -= dt;
 
                             float covered = Math.Abs(catX - pounceRunStartX);
@@ -4299,7 +4378,8 @@ namespace MinkyDesktopCat
                     {
                         if (chaseWiggling)
                         {
-                            facing = cp.X >= catX ? 1 : -1;
+                            if (Math.Abs(cp.X - catX) > 28f * settings.Scale)
+                                RequestFacing(cp.X >= catX ? 1 : -1, false);
                             if (stateTimer <= 0f)
                             {
                                 chaseWiggling = false;
@@ -4364,7 +4444,8 @@ namespace MinkyDesktopCat
 
                 case CatState.SwatCursor:
                     {
-                        facing = cp.X >= catX ? 1 : -1;
+                        if (Math.Abs(cp.X - catX) > 28f * settings.Scale)
+                            RequestFacing(cp.X >= catX ? 1 : -1, false);
                         if (pawCooldown <= 0f && Dist(cp.X, cp.Y, catX + facing * 14f * settings.Scale, catY - 46f * settings.Scale) < 62f * settings.Scale)
                         {
                             pawCooldown = 0.75f;
@@ -4380,7 +4461,8 @@ namespace MinkyDesktopCat
                     {
                         if (targetIcon == null) { ChooseNextBehavior(); break; }
                         // Swat playfully from icon perch (already landed via ballistic jump!)
-                        facing = (targetIcon.ScreenPos.X + 28 >= catX) ? 1 : -1;
+                        if (Math.Abs(targetIcon.ScreenPos.X + 28 - catX) > 28f * settings.Scale)
+                            RequestFacing((targetIcon.ScreenPos.X + 28 >= catX) ? 1 : -1, false);
                         if (stateTimer <= 0.55f && pawCooldown <= 0f)
                         {
                             pawCooldown = 1.5f;
@@ -4495,13 +4577,14 @@ namespace MinkyDesktopCat
                     {
                         if (!fx.Yarn.Active) { ChooseNextBehavior(); break; }
                         float dx = fx.Yarn.X - catX;
-                        facing = dx >= 0 ? 1 : -1;
+                        if (Math.Abs(dx) > 28f * settings.Scale)
+                            RequestFacing(dx >= 0 ? 1 : -1, false);
                         if (Math.Abs(dx) > 28f)
                         {
-                            float spd = 210f * settings.Scale;
+                            float spd = 210f * settings.Scale * Math.Max(0.15f, Math.Abs(visualFacing));
                             vx = facing * spd;
                             catX += vx * dt;
-                            walkDist += spd * dt * 1.3f;
+                            walkDist += Math.Abs(vx) * dt * 1.3f;
                         }
                         else if (Math.Abs(fx.Yarn.Y - (catY - 12)) < 45f && pawCooldown <= 0f)
                         {
@@ -4525,13 +4608,14 @@ namespace MinkyDesktopCat
                     {
                         if (!fx.LaserActive) { vx = 0f; SwitchState(CatState.Sit, 3.0f); break; }
                         float dx = fx.LaserX - catX;
-                        facing = dx >= 0 ? 1 : -1;
-                        float spd = 290f * settings.Scale;
+                        if (Math.Abs(dx) > 28f * settings.Scale)
+                            RequestFacing(dx >= 0 ? 1 : -1, false);
+                        float spd = 290f * settings.Scale * Math.Max(0.15f, Math.Abs(visualFacing));
                         if (Math.Abs(dx) > 12f)
                         {
                             vx = facing * spd;
                             catX += vx * dt;
-                            walkDist += spd * dt * 1.7f;
+                            walkDist += Math.Abs(vx) * dt * 1.7f;
                         }
                         else vx = 0f;
 
@@ -4547,14 +4631,15 @@ namespace MinkyDesktopCat
                     {
                         if (!fx.Fish.Active) { ChooseNextBehavior(); break; }
                         float dx = fx.Fish.X - catX;
-                        facing = dx >= 0 ? 1 : -1;
+                        if (Math.Abs(dx) > 28f * settings.Scale)
+                            RequestFacing(dx >= 0 ? 1 : -1, false);
                         catY = floorY;
                         if (Math.Abs(dx) > 18f)
                         {
-                            float spd = 190f * settings.Scale;
+                            float spd = 190f * settings.Scale * Math.Max(0.15f, Math.Abs(visualFacing));
                             vx = facing * spd;
                             catX += vx * dt;
-                            walkDist += spd * dt * 1.3f;
+                            walkDist += Math.Abs(vx) * dt * 1.3f;
                         }
                         else if (fx.Fish.Landed)
                         {
@@ -5331,7 +5416,7 @@ namespace MinkyDesktopCat
             clipActive = true;
             clipSide = side; // 1: hide X > clipEdge, 2: hide X < clipEdge
             clipEdge = (side == 1) ? rect.Left : rect.Right;
-            facing = (side == 1) ? 1 : -1;
+            RequestFacing((side == 1) ? 1 : -1, true);
             catX = (side == 1) ? rect.Left - 38 * settings.Scale : rect.Right + 38 * settings.Scale;
             catY = Clamp(catY, rect.Top + 60, rect.Bottom - 8);
             SwitchState(CatState.EnterEdge, 2.5f);
@@ -5347,7 +5432,7 @@ namespace MinkyDesktopCat
             clipActive = true;
             clipSide = side;
             clipEdge = (side == 1) ? wa.Right : wa.Left;
-            facing = (side == 1) ? 1 : -1;
+            RequestFacing((side == 1) ? 1 : -1, true);
             SwitchState(CatState.EnterEdge, 2.5f);
         }
 
@@ -5368,12 +5453,12 @@ namespace MinkyDesktopCat
             clipActive = true;
             if (side == 1)
             {
-                clipSide = 2; clipEdge = wa.Left; facing = 1;
+                clipSide = 2; clipEdge = wa.Left; RequestFacing(1, true);
                 catX = wa.Left - 24 * settings.Scale;
             }
             else
             {
-                clipSide = 1; clipEdge = wa.Right; facing = -1;
+                clipSide = 1; clipEdge = wa.Right; RequestFacing(-1, true);
                 catX = wa.Right + 24 * settings.Scale;
             }
             catY = wa.Bottom;
@@ -5841,8 +5926,11 @@ namespace MinkyDesktopCat
             float footX = catX - winLeft;
             float footY = catY - winTop;
 
-            g.TranslateTransform(footX, footY);
-            g.ScaleTransform(facing * s * squashX, s * squashY);
+            float turnWidth = Math.Max(0.32f, Math.Abs(visualFacing));
+            float signedScaleX = (visualFacing >= 0f ? 1f : -1f) * turnWidth * s * squashX;
+            float turnDipY = (Math.Abs(visualFacing) < 0.55f) ? ((0.55f - Math.Abs(visualFacing)) / 0.55f) * 2.2f * s : 0f;
+            g.TranslateTransform(footX, footY + turnDipY);
+            g.ScaleTransform(signedScaleX, s * squashY);
 
             if (state == CatState.Jump || (state == CatState.Climb && climbSubPhase == 5))
             {
@@ -5882,6 +5970,7 @@ namespace MinkyDesktopCat
             else if (state == CatState.Loaf)
                 DrawLoafCat();
             else if (state == CatState.Sit || state == CatState.Groom || state == CatState.Peek || state == CatState.PressBell ||
+                     (state == CatState.Walk && isCursorFollowing && cursorFollowPaused) ||
                      (state == CatState.PounceCursor && (pouncePhase == 0 || pouncePhase == 5)))
                 DrawSittingCat();
             else if (state == CatState.SwatCursor)
