@@ -67,14 +67,21 @@ WHAT MINKY DOES
   - Hover CPU/RAM tag: hovering briefly over Minky displays a compact "CPU xx%  RAM xx%"
     pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
     GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
+  - Offline voice wake & agent speech bubble (Phase 1): 100% local via built-in System.Speech
+    (zero API keys, no cloud calls). Say "Minky", "Hey Minky", "Hi Minky", or "Hello Minky"
+    (or press Alt+M) and Minky turns, waves its front paw (WaveHi), displays a warm-cream
+    speech bubble ("Hi!" / crisp vector waving-paw badge), and optionally speaks "Hi!" back
+    while pausing recognition to avoid self-triggers (voicewake=1, voicereply=1 in settings.ini).
+    Tip: check Windows Microphone Privacy Settings if desktop apps are blocked from the mic.
+    build.bat automatically references Windows' built-in System.Speech.dll.
   - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
     without running away from normal playful cursor movement.
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
     or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
-  - Call Minky Here / Hang on Active Window Edge / Do Edge Parkour Loop / Edge-to-Edge Portal / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Call Minky Here / Say Hi (Test Wave & Bubble) / Hang on Active Window Edge / Do Edge Parkour Loop / Edge-to-Edge Portal / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
-  - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
+  - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Voice Wake ("Hey Minky"), Agent Voice Reply ("Hi!"), Show CPU/RAM Tag on Hover,
     Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
     Tidy Up Nudged Icons, Debug / Behavior Info, Exit.
 

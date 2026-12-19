@@ -65,6 +65,7 @@ cd desktop-cat
 - **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Minky locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
 - **Playful cursor grab-and-run:** Occasionally stalks, runs up, leaps over any desktop area or open window, carries your cursor in its paws for `3–5s` (even descending from high windows to sprint across the taskbar), then brakes smoothly and drops it cleanly. Press `Escape`, click a mouse button, or pull your cursor away hard (`>120px`) to release immediately (`grabcursor=1` in `settings.ini`; zero `ClipCursor`). Note: Windows UIPI blocks moving the cursor over elevated **(Administrator)** windows unless Minky is also run as Administrator; normal apps and the desktop work directly.
 - **Hover CPU & RAM tag:** Hovering briefly over Minky displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
+- **Offline voice wake & agent speech bubble (Phase 1):** 100% local using Windows' built-in `System.Speech` (zero API keys, no cloud calls). Say `"Minky"`, `"Hey Minky"`, `"Hi Minky"`, or `"Hello Minky"` (or press **`Alt+M`**) and Minky turns, waves its front paw (`WaveHi`), pops up a warm-cream speech bubble (`"Hi!"` / crisp vector waving-paw badge), and optionally speaks `"Hi!"` back (automatically pausing the mic while speaking so it never loops). Check **Windows Privacy & Security → Microphone** if desktop apps are blocked from the mic.
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
 - **Safe & undoable mischief:**
@@ -79,6 +80,7 @@ cd desktop-cat
 | Action / Setting | Description |
 | --- | --- |
 | **Call Minky Here** | Drops Minky right above your cursor |
+| **Say Hi (Test Wave & Bubble)** | Triggers the `WaveHi` paw-wave animation, speech bubble preview, and optional `"Hi!"` voice reply |
 | **Hang on Active Window Edge** | Hangs Minky by its front paws from the active/nearest window top lip or browser tab bar |
 | **Do Edge Parkour Loop** | Runs the full runway → wall-kick brace → top/tab hang → sideways shimmy → drop sequence |
 | **Edge-to-Edge Portal** | Slips inside the nearer side edge and peeks back out from the opposite side |
@@ -92,6 +94,8 @@ cd desktop-cat
 | **Elusive Mode** | Toggle dodging direct grab attempts |
 | **Allow Cursor Grabbing** | Toggle cursor grab-and-run (`grabcursor=1` in `%APPDATA%\MinkyCat\settings.ini`) |
 | **Meow Voice (Natural)** | In-memory 22050 Hz formant-synthesized cat voices (ON by default, infrequent) |
+| **Voice Wake ("Hey Minky")** | Toggle offline wake-word listener (`voicewake=1` in `%APPDATA%\MinkyCat\settings.ini`) |
+| **Agent Voice Reply ("Hi!")** | Toggle local TTS `"Hi!"` reply (`voicereply=1` in `%APPDATA%\MinkyCat\settings.ini`) |
 | **Show CPU/RAM Tag on Hover** | Toggle compact `CPU xx%  RAM xx%` hover pill tag (ON by default) |
 | **Pause in Fullscreen Apps** | Automatically hides & pauses during games or fullscreen video |
 | **Start with Windows** | Toggle `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` |
@@ -112,5 +116,5 @@ cd desktop-cat
 ## 🛠️ Tech Stack
 
 - **Language:** Strict C# 5 (`DesktopCat.cs`, single file)
-- **Compiler:** Built-in Windows `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
+- **Compiler:** Built-in Windows `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (automatically references built-in `System.Speech.dll`)
 - **Rendering:** Win32 `UpdateLayeredWindow` per-pixel alpha, `WS_EX_NOACTIVATE`, Per-Monitor V2 DPI awareness, Z-order `Region` occlusion clipping, and a dirty-rect FX overlay
