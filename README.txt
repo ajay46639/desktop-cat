@@ -1,21 +1,27 @@
-MARMALADE - Lightweight Custom Windows Desktop Cat (.exe)
-==========================================================
+MINKY - Lightweight Custom Windows Desktop Cat (.exe)
+======================================================
 
 Zero installs, zero Python/Node/Electron bloat. Compiles natively on Windows 10/11
 using the built-in .NET Framework 4.x C# compiler into a tiny ~112 KB DesktopCat.exe.
 
+DOWNLOADS
+---------
+* v1.0.0 (Stable): https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0
+  Future v2 updates are developed on the v2 branch, and both versions will remain
+  downloadable on the Releases page once v2 ships.
+
 QUICK START
 -----------
-1. Extract this folder somewhere permanent (e.g. C:\Users\<You>\Apps\MarmaladeCat).
+1. Extract this folder somewhere permanent (e.g. C:\Users\<You>\Apps\MinkyCat).
    (Keep the folder there if you want Start with Windows to find DesktopCat.exe.)
 2. Double-click  build.bat
    - Compiles DesktopCat.cs -> DesktopCat.exe in ~2 seconds.
-   - Launches Marmalade right away and puts a tiny orange cat icon in your system tray.
-3. On future restarts, Marmalade starts automatically with Windows (toggle anytime
+   - Launches Minky right away and puts a tiny orange cat icon in your system tray.
+3. On future restarts, Minky starts automatically with Windows (toggle anytime
    from the system tray icon -> "Start with Windows", or run uninstall_startup.bat).
 
-WHAT MARMALADE DOES
--------------------
+WHAT MINKY DOES
+---------------
 * Treats Desktop Home as home (~75-80% of the time) and open windows as "rooms":
   - Walks, sits, loafs, stretches, belly-rolls, grooms, and naps across 4 cozy sleep poses
     (curled cinnamon roll, loaf nap, chin-down flat, and belly stretch) with subtle breathing,
@@ -26,8 +32,8 @@ WHAT MARMALADE DOES
     ascent -> roof hang -> mantle up) onto small restored floating windows (never maximized,
     snapped full-height, or off-screen windows).
   - True per-window room ownership & Z-order occlusion: switching apps naturally occludes
-    Marmalade behind foreground windows (with automatic click-through), and minimizing a
-    room window makes Marmalade vanish with it (waking inside if restored soon, or slipping
+    Minky behind foreground windows (with automatic click-through), and minimizing a
+    room window makes Minky vanish with it (waking inside if restored soon, or slipping
     back to Desktop Home).
   - Enters open windows from any unoccluded edge (left, right, top, or bottom) using crisp
     border clipping, visits briefly, then slips back to Desktop Home.
@@ -46,10 +52,10 @@ WHAT MARMALADE DOES
 * Always interactive with your mouse:
   - Smooth neck-pivoted head rotation, ear swivel, and pupil tracking within cursor radius
     (anti-owl angle clamps, smooth relaxation outside radius, smart facing flip when behind).
-  - Stable-cursor pounce: leave your mouse still in range (~1.8-3.6s) and Marmalade may
+  - Stable-cursor pounce: leave your mouse still in range (~1.8-3.6s) and Minky may
     lock on, step back if tight, butt-wiggle, sprint run-up, and launch a parabolic pounce
     (showing "?" if you move the cursor mid-air).
-  - Hover CPU/RAM tag: hovering briefly over Marmalade displays a compact "CPU xx%  RAM xx%"
+  - Hover CPU/RAM tag: hovering briefly over Minky displays a compact "CPU xx%  RAM xx%"
     pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
     GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
   - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
@@ -57,7 +63,7 @@ WHAT MARMALADE DOES
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
     or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
-  - Call Marmalade Here / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Call Minky Here / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
   - Toggles: Mischief Mode, Elusive Mode, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
     Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
@@ -75,6 +81,6 @@ TUNING CONSTANTS IN DesktopCat.cs
 
 UNINSTALL
 ---------
-1. Right-click the tray icon -> Exit Marmalade.
+1. Right-click the tray icon -> Exit Minky.
 2. Run uninstall_startup.bat (removes HKCU\...\Run entry).
-3. Delete this folder (and optionally %APPDATA%\MarmaladeCat).
+3. Delete this folder (and optionally %APPDATA%\MinkyCat).

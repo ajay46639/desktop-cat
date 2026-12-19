@@ -1,8 +1,18 @@
-# 🐱 Marmalade — Native Windows Desktop Cat
+# 🐱 Minky — Native Windows Desktop Cat
 
 A lightweight, zero-dependency **orange tabby desktop companion** written in pure C# (Win32 + GDI+) that lives on your Windows 10/11 desktop, treats open windows as real rooms, chases your cursor, hops across desktop icons, and naps along your taskbar.
 
 > **Zero bloat:** No Python, no Node.js, no Electron, no external DLLs. Compiles natively in ~2 seconds using Windows' built-in `.NET Framework 4.x` compiler into a tiny **~112 KB** standalone `DesktopCat.exe`.
+
+---
+
+## Downloads
+
+| Version | Status | Download |
+| :--- | :--- | :--- |
+| **v1.0.0** | Stable | [Download v1.0.0](https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0) |
+
+> Future v2 updates are developed on the `v2` branch, and both versions will remain downloadable on the Releases page once v2 ships.
 
 ---
 
@@ -14,12 +24,12 @@ A lightweight, zero-dependency **orange tabby desktop companion** written in pur
    > Keeping it in a permanent folder ensures **Start with Windows** can always find `DesktopCat.exe`.
 3. Double-click **`build.bat`**.
    - Windows compiles `DesktopCat.cs` → `DesktopCat.exe` automatically.
-   - Marmalade launches right away and adds a small orange cat icon to your system tray.
+   - Minky launches right away and adds a small orange cat icon to your system tray.
 
 ### Option 2: 1-Line PowerShell Install
 Open **PowerShell** and run:
 ```powershell
-$d="$env:USERPROFILE\Apps\MarmaladeDesktopCat"; mkdir $d -Force|Out-Null; irm "https://github.com/ajay46639/desktop-cat/archive/refs/heads/main.zip" -OutFile "$d\cat.zip"; Expand-Archive "$d\cat.zip" "$d" -Force; rm "$d\cat.zip"; & "$d\desktop-cat-main\build.bat"
+$d="$env:USERPROFILE\Apps\MinkyDesktopCat"; mkdir $d -Force|Out-Null; irm "https://github.com/ajay46639/desktop-cat/archive/refs/heads/main.zip" -OutFile "$d\cat.zip"; Expand-Archive "$d\cat.zip" "$d" -Force; rm "$d\cat.zip"; & "$d\desktop-cat-main\build.bat"
 ```
 
 ### Option 3: Clone with Git
@@ -31,14 +41,14 @@ cd desktop-cat
 
 ---
 
-## 🐾 What Marmalade Does
+## 🐾 What Minky Does
 
 ### 🏠 Desktop Home & Window "Rooms"
 - **Desktop Home bias (~75–80%):** Mostly patrols, loafs, and naps along your taskbar and desktop icons, visiting open windows for short adventures.
 - **Strict small-window climbing:** Only climbs onto small restored floating windows (`!IsZoomed`, within `82%` width / `85%` height, with top headroom and unoccluded edges) — never climbs onto maximized, fullscreen, or snapped full-height windows.
 - **True Z-order occlusion & room ownership:**
-  - Switching apps naturally occludes Marmalade behind the window on top (and passes mouse clicks cleanly through to your apps).
-  - Minimizing Marmalade's active window makes it **vanish with that window** — restoring it within ~25–40s wakes Marmalade right back inside; leaving it minimized slips Marmalade quietly back to Desktop Home.
+  - Switching apps naturally occludes Minky behind the window on top (and passes mouse clicks cleanly through to your apps).
+  - Minimizing Minky's active window makes it **vanish with that window** — restoring it within ~25–40s wakes Minky right back inside; leaving it minimized slips Minky quietly back to Desktop Home.
 - **4-edge border entry:** Peeks and slips into windows from the **left, right, top, or bottom** edge using pixel-exact clipping against `DWMWA_EXTENDED_FRAME_BOUNDS`.
 
 ### 🐈 Real Feline Physics & Behavior
@@ -50,8 +60,8 @@ cd desktop-cat
 
 ### 🖱️ Mouse & Mischief Interactions
 - **Radius neck-pivoted head & ear tracking:** Head rotates smoothly around the neck joint (`-26°..+22°`), ears swivel, and pupils track your cursor within `42–360px` (turning around smoothly if your cursor stays behind it).
-- **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Marmalade locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
-- **Hover CPU & RAM tag:** Hovering briefly over Marmalade displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
+- **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Minky locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
+- **Hover CPU & RAM tag:** Hovering briefly over Minky displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
 - **Safe & undoable mischief:**
@@ -65,8 +75,8 @@ cd desktop-cat
 
 | Action / Setting | Description |
 | --- | --- |
-| **Call Marmalade Here** | Drops Marmalade right above your cursor |
-| **Drop Fish Treat** | Drops a fish treat for Marmalade to eat |
+| **Call Minky Here** | Drops Minky right above your cursor |
+| **Drop Fish Treat** | Drops a fish treat for Minky to eat |
 | **Toss Yarn Ball** | Launches a bouncy yarn ball across the desktop & window roofs |
 | **Laser Dot Play (12s)** | Spawns a moving red laser dot to chase and leap after |
 | **Take a Nap / Zoomies!** | Immediately nap or trigger zoomies |
@@ -78,16 +88,16 @@ cd desktop-cat
 | **Pause in Fullscreen Apps** | Automatically hides & pauses during games or fullscreen video |
 | **Start with Windows** | Toggle `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` |
 | **Cat Size** | `Small (75%)` / `Medium (100%)` / `Large (130%)` |
-| **Tidy Up Nudged Icons** | Restores any desktop icons Marmalade nudged |
+| **Tidy Up Nudged Icons** | Restores any desktop icons Minky nudged |
 | **Debug / Behavior Info** | Shows live room, state, energy, and AI drive values |
 
 ---
 
 ## 🗑️ Uninstall
 
-1. Right-click the tray icon → **Exit Marmalade**.
+1. Right-click the tray icon → **Exit Minky**.
 2. Double-click **`uninstall_startup.bat`** (cleanly removes the `HKCU\...\Run` entry).
-3. Delete the folder (and optionally `%APPDATA%\MarmaladeCat`).
+3. Delete the folder (and optionally `%APPDATA%\MinkyCat`).
 
 ---
 
