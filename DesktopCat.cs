@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -7,11 +8,13 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Media;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
 using System.Speech.Synthesis;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -36,6 +39,7 @@ namespace MinkyDesktopCat
                 return;
             }
 
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
             NativeMethods.SetDpiAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -774,7 +778,24 @@ namespace MinkyDesktopCat
         public bool GrabCursorEnabled = true;
         public bool VoiceWakeEnabled = true;
         public bool VoiceReplyEnabled = true;
+        public bool AiEnabled = true;
+        public bool AiVoiceQuestionEnabled = true;
+        public bool AiSpeakReplies = true;
+        public string GeminiApiKey = "";
+        public string GeminiModel = "gemini-3.5-flash-lite";
+        public string GroqApiKey = "";
+        public string GroqModel = "openai/gpt-oss-20b";
+        public string GroqSttModel = "whisper-large-v3-turbo";
+        public string OpenRouterApiKey = "";
+        public string OpenRouterModel = "openrouter/free";
         public bool StartWithWindows = true;
+
+        public bool HasAnyAiKey()
+        {
+            return !string.IsNullOrEmpty(GeminiApiKey.Trim()) ||
+                   !string.IsNullOrEmpty(GroqApiKey.Trim()) ||
+                   !string.IsNullOrEmpty(OpenRouterApiKey.Trim());
+        }
         public bool DebugInfo = false;
         public bool ShowStatsOnHover = true;
         public int MoodPreset = 0; // 0 = Natural, 1 = Sleepy, 2 = Playful
@@ -833,6 +854,16 @@ namespace MinkyDesktopCat
                         else if (key == "grabcursor") GrabCursorEnabled = ParseBool(val, GrabCursorEnabled);
                         else if (key == "voicewake") VoiceWakeEnabled = ParseBool(val, VoiceWakeEnabled);
                         else if (key == "voicereply") VoiceReplyEnabled = ParseBool(val, VoiceReplyEnabled);
+                        else if (key == "aienabled") AiEnabled = ParseBool(val, AiEnabled);
+                        else if (key == "aivoiceinput") AiVoiceQuestionEnabled = ParseBool(val, AiVoiceQuestionEnabled);
+                        else if (key == "aivoiceoutput") AiSpeakReplies = ParseBool(val, AiSpeakReplies);
+                        else if (key == "gemini_key") GeminiApiKey = val;
+                        else if (key == "gemini_model" && val.Length > 0) GeminiModel = val;
+                        else if (key == "groq_key") GroqApiKey = val;
+                        else if (key == "groq_model" && val.Length > 0) GroqModel = val;
+                        else if (key == "groq_stt_model" && val.Length > 0) GroqSttModel = val;
+                        else if (key == "openrouter_key") OpenRouterApiKey = val;
+                        else if (key == "openrouter_model" && val.Length > 0) OpenRouterModel = val;
                         else if (key == "startup") StartWithWindows = ParseBool(val, StartWithWindows);
                         else if (key == "debug") DebugInfo = ParseBool(val, DebugInfo);
                         else if (key == "showstats") ShowStatsOnHover = ParseBool(val, ShowStatsOnHover);
@@ -876,6 +907,16 @@ namespace MinkyDesktopCat
                 sb.AppendLine("grabcursor=" + (GrabCursorEnabled ? "1" : "0"));
                 sb.AppendLine("voicewake=" + (VoiceWakeEnabled ? "1" : "0"));
                 sb.AppendLine("voicereply=" + (VoiceReplyEnabled ? "1" : "0"));
+                sb.AppendLine("aienabled=" + (AiEnabled ? "1" : "0"));
+                sb.AppendLine("aivoiceinput=" + (AiVoiceQuestionEnabled ? "1" : "0"));
+                sb.AppendLine("aivoiceoutput=" + (AiSpeakReplies ? "1" : "0"));
+                sb.AppendLine("gemini_key=" + (GeminiApiKey ?? "").Trim());
+                sb.AppendLine("gemini_model=" + (string.IsNullOrEmpty((GeminiModel ?? "").Trim()) ? "gemini-3.5-flash-lite" : GeminiModel.Trim()));
+                sb.AppendLine("groq_key=" + (GroqApiKey ?? "").Trim());
+                sb.AppendLine("groq_model=" + (string.IsNullOrEmpty((GroqModel ?? "").Trim()) ? "openai/gpt-oss-20b" : GroqModel.Trim()));
+                sb.AppendLine("groq_stt_model=" + (string.IsNullOrEmpty((GroqSttModel ?? "").Trim()) ? "whisper-large-v3-turbo" : GroqSttModel.Trim()));
+                sb.AppendLine("openrouter_key=" + (OpenRouterApiKey ?? "").Trim());
+                sb.AppendLine("openrouter_model=" + (string.IsNullOrEmpty((OpenRouterModel ?? "").Trim()) ? "openrouter/free" : OpenRouterModel.Trim()));
                 sb.AppendLine("startup=" + (StartWithWindows ? "1" : "0"));
                 sb.AppendLine("debug=" + (DebugInfo ? "1" : "0"));
                 sb.AppendLine("showstats=" + (ShowStatsOnHover ? "1" : "0"));
@@ -1263,6 +1304,159 @@ namespace MinkyDesktopCat
             }
 
             SampleMemory();
+        }
+    }
+
+    internal class AiSettingsForm : Form
+    {
+        private readonly CatSettings settings;
+        private readonly CheckBox chkAiEnabled;
+        private readonly CheckBox chkVoiceInput;
+        private readonly CheckBox chkSpeakReplies;
+        private readonly CheckBox chkShowKeys;
+        private readonly TextBox txtGeminiKey;
+        private readonly TextBox txtGeminiModel;
+        private readonly TextBox txtGroqKey;
+        private readonly TextBox txtGroqModel;
+        private readonly TextBox txtGroqSttModel;
+        private readonly TextBox txtOpenRouterKey;
+        private readonly TextBox txtOpenRouterModel;
+
+        public AiSettingsForm(CatSettings catSettings)
+        {
+            settings = catSettings;
+            Text = "Minky AI Settings";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            ClientSize = new Size(460, 448);
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            BackColor = Color.FromArgb(255, 252, 247);
+
+            int y = 14;
+            chkAiEnabled = new CheckBox();
+            chkAiEnabled.Text = "Enable Minky AI";
+            chkAiEnabled.Location = new Point(18, y);
+            chkAiEnabled.AutoSize = true;
+            chkAiEnabled.Checked = settings.AiEnabled;
+            Controls.Add(chkAiEnabled);
+            y += 24;
+
+            chkVoiceInput = new CheckBox();
+            chkVoiceInput.Text = "Voice Questions after \"Hey Minky\" / Alt+M";
+            chkVoiceInput.Location = new Point(18, y);
+            chkVoiceInput.AutoSize = true;
+            chkVoiceInput.Checked = settings.AiVoiceQuestionEnabled;
+            Controls.Add(chkVoiceInput);
+            y += 24;
+
+            chkSpeakReplies = new CheckBox();
+            chkSpeakReplies.Text = "Speak AI Replies";
+            chkSpeakReplies.Location = new Point(18, y);
+            chkSpeakReplies.AutoSize = true;
+            chkSpeakReplies.Checked = settings.AiSpeakReplies;
+            Controls.Add(chkSpeakReplies);
+
+            chkShowKeys = new CheckBox();
+            chkShowKeys.Text = "Show keys";
+            chkShowKeys.Location = new Point(352, y);
+            chkShowKeys.AutoSize = true;
+            chkShowKeys.CheckedChanged += delegate
+            {
+                bool mask = !chkShowKeys.Checked;
+                txtGeminiKey.UseSystemPasswordChar = mask;
+                txtGroqKey.UseSystemPasswordChar = mask;
+                txtOpenRouterKey.UseSystemPasswordChar = mask;
+            };
+            Controls.Add(chkShowKeys);
+            y += 30;
+
+            txtGeminiKey = AddRow("Gemini API Key:", settings.GeminiApiKey, true, ref y);
+            txtGeminiModel = AddRow("Gemini Model:", settings.GeminiModel, false, ref y);
+            y += 6;
+            txtGroqKey = AddRow("Groq API Key:", settings.GroqApiKey, true, ref y);
+            txtGroqModel = AddRow("Groq Model:", settings.GroqModel, false, ref y);
+            txtGroqSttModel = AddRow("Groq STT Model:", settings.GroqSttModel, false, ref y);
+            y += 6;
+            txtOpenRouterKey = AddRow("OpenRouter API Key:", settings.OpenRouterApiKey, true, ref y);
+            txtOpenRouterModel = AddRow("OpenRouter Model:", settings.OpenRouterModel, false, ref y);
+            y += 8;
+
+            Label note = new Label();
+            note.Text = "Keys are saved locally in %APPDATA%\\MinkyCat\\settings.ini (never uploaded to GitHub). Free-tier APIs may log prompts - avoid entering passwords or private files.";
+            note.Location = new Point(18, y);
+            note.Size = new Size(424, 40);
+            note.ForeColor = Color.FromArgb(110, 86, 68);
+            note.Font = new Font("Segoe UI", 8f, FontStyle.Regular);
+            Controls.Add(note);
+            y += 46;
+
+            Button btnClear = new Button();
+            btnClear.Text = "Clear Keys";
+            btnClear.Location = new Point(18, y);
+            btnClear.Size = new Size(92, 30);
+            btnClear.Click += delegate
+            {
+                txtGeminiKey.Text = "";
+                txtGroqKey.Text = "";
+                txtOpenRouterKey.Text = "";
+            };
+            Controls.Add(btnClear);
+
+            Button btnCancel = new Button();
+            btnCancel.Text = "Cancel";
+            btnCancel.DialogResult = DialogResult.Cancel;
+            btnCancel.Location = new Point(256, y);
+            btnCancel.Size = new Size(88, 30);
+            Controls.Add(btnCancel);
+
+            Button btnSave = new Button();
+            btnSave.Text = "Save";
+            btnSave.Location = new Point(354, y);
+            btnSave.Size = new Size(88, 30);
+            btnSave.Click += OnSaveClick;
+            Controls.Add(btnSave);
+
+            AcceptButton = btnSave;
+            CancelButton = btnCancel;
+        }
+
+        private TextBox AddRow(string labelText, string value, bool isPassword, ref int y)
+        {
+            Label lbl = new Label();
+            lbl.Text = labelText;
+            lbl.Location = new Point(18, y + 3);
+            lbl.Size = new Size(128, 20);
+            Controls.Add(lbl);
+
+            TextBox tb = new TextBox();
+            tb.Location = new Point(150, y);
+            tb.Size = new Size(292, 24);
+            tb.Text = value ?? "";
+            tb.UseSystemPasswordChar = isPassword;
+            Controls.Add(tb);
+
+            y += 30;
+            return tb;
+        }
+
+        private void OnSaveClick(object sender, EventArgs e)
+        {
+            settings.AiEnabled = chkAiEnabled.Checked;
+            settings.AiVoiceQuestionEnabled = chkVoiceInput.Checked;
+            settings.AiSpeakReplies = chkSpeakReplies.Checked;
+            settings.GeminiApiKey = txtGeminiKey.Text.Trim();
+            settings.GeminiModel = string.IsNullOrEmpty(txtGeminiModel.Text.Trim()) ? "gemini-3.5-flash-lite" : txtGeminiModel.Text.Trim();
+            settings.GroqApiKey = txtGroqKey.Text.Trim();
+            settings.GroqModel = string.IsNullOrEmpty(txtGroqModel.Text.Trim()) ? "openai/gpt-oss-20b" : txtGroqModel.Text.Trim();
+            settings.GroqSttModel = string.IsNullOrEmpty(txtGroqSttModel.Text.Trim()) ? "whisper-large-v3-turbo" : txtGroqSttModel.Text.Trim();
+            settings.OpenRouterApiKey = txtOpenRouterKey.Text.Trim();
+            settings.OpenRouterModel = string.IsNullOrEmpty(txtOpenRouterModel.Text.Trim()) ? "openrouter/free" : txtOpenRouterModel.Text.Trim();
+            settings.Save();
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 
@@ -2904,6 +3098,10 @@ namespace MinkyDesktopCat
             };
             trayMenu.Items.Add(miVoiceReply);
 
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("AI Settings\u2026", null, delegate { OpenAiSettingsDialog(); });
+            trayMenu.Items.Add(new ToolStripSeparator());
+
             miFullscreen = new ToolStripMenuItem("Pause in Fullscreen Apps");
             miFullscreen.Checked = settings.PauseInFullscreen;
             miFullscreen.Click += delegate { settings.PauseInFullscreen = !settings.PauseInFullscreen; miFullscreen.Checked = settings.PauseInFullscreen; settings.Save(); };
@@ -3159,6 +3357,15 @@ namespace MinkyDesktopCat
                 return;
             }
             base.WndProc(ref m);
+        }
+
+        private void OpenAiSettingsDialog()
+        {
+            using (AiSettingsForm dlg = new AiSettingsForm(settings))
+            {
+                dlg.Shown += delegate { dlg.Activate(); dlg.BringToFront(); };
+                dlg.ShowDialog();
+            }
         }
 
         private void InitSpeechSynthesizer()
