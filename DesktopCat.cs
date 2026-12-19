@@ -1373,6 +1373,7 @@ namespace MinkyDesktopCat
         public Rectangle StatsWorkArea;
         public IntPtr StatsRoomHwnd;
         public bool StatsAllowTaskbarStrip;
+        public bool StatsBypassOcclusion;
         public int StatsTaskbarStripH;
 
         public FxOverlay()
@@ -1783,7 +1784,7 @@ namespace MinkyDesktopCat
             if (StatsAlpha > 0.02f)
             {
                 int a = (int)Math.Max(0, Math.Min(255, Math.Round(StatsAlpha * 255f)));
-                if (a > 4 && !OcclusionUtil.IsPointOccluded(allWindows, StatsRoomHwnd, (int)StatsAnchorX, (int)StatsAnchorY, primaryWa, StatsAllowTaskbarStrip, StatsTaskbarStripH))
+                if (a > 4 && (StatsBypassOcclusion || !OcclusionUtil.IsPointOccluded(allWindows, StatsRoomHwnd, (int)StatsAnchorX, (int)StatsAnchorY, primaryWa, StatsAllowTaskbarStrip, StatsTaskbarStripH)))
                 {
                     float dpiScale = Math.Max(1.0f, Math.Min(1.5f, g.DpiY / 96f));
                     using (Font sf = new Font("Segoe UI", 8.0f * dpiScale, FontStyle.Regular))
@@ -2097,6 +2098,7 @@ namespace MinkyDesktopCat
         private bool jumpToClimb = false;
         private int jumpClimbSide = -1;
         private IntPtr jumpTargetHwnd = IntPtr.Zero;
+        private IntPtr afterJumpRoomHwnd = IntPtr.Zero;
         private CatState afterJumpState = CatState.Sit;
 
         // Sleep, gaze, tail balance & cursor interaction
@@ -2249,6 +2251,15 @@ namespace MinkyDesktopCat
                               NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOPMOST;
                 return cp;
             }
+        }
+
+        private bool ShouldBypassWindowOcclusion()
+        {
+            if (isDragging || state == CatState.Dragged) return true;
+            if (state == CatState.Jump || state == CatState.Fall || state == CatState.Startled) return true;
+            if (state == CatState.PounceCursor) return true;
+            if (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5 || climbSubPhase == 6)) return true;
+            return false;
         }
 
         private void SetClickThrough(bool enable)
@@ -3016,11 +3027,12 @@ namespace MinkyDesktopCat
 
             // Determine click-through state based on Z-order occlusion at cursor!
             int taskbarStripH = (int)Math.Ceiling(86f * settings.Scale);
+            bool bypassOcc = ShouldBypassWindowOcclusion();
             bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
                                      (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4) && catY >= wa.Bottom - 18f);
             bool cursorOccluded = (state == CatState.Hidden) ||
-                                  OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH);
-            SetClickThrough(cursorOccluded);
+                                  (!bypassOcc && OcclusionUtil.IsPointOccluded(allVisibleWindows, currentRoomHwnd, cp.X, cp.Y, wa, allowTaskbarStrip, taskbarStripH));
+            SetClickThrough(isDragging ? false : cursorOccluded);
 
             // Smooth radius-based neck-pivoted head, ear & pupil tracking (frame-rate independent)
             float sScale = settings.Scale;
@@ -3175,8 +3187,9 @@ namespace MinkyDesktopCat
                 }
             }
 
-            // Stable-cursor pounce trigger when user leaves cursor still within pounce range
-            if (!cursorOccluded && stableDuration >= stableThresholdSec && CanStartStableCursorPounce(cp, wa))
+            // Stable-cursor pounce trigger when user leaves cursor still within pounce range (even over open windows)
+            if (state != CatState.Hidden && !roomHidden && !isPausedFullscreen &&
+                stableDuration >= stableThresholdSec && CanStartStableCursorPounce(cp, wa))
             {
                 stableDuration = 0f;
                 stableThresholdSec = 1.8f + (float)(rng.NextDouble() * 1.8);
@@ -3186,8 +3199,8 @@ namespace MinkyDesktopCat
                 }
             }
 
-            // Continuous cursor curiosity interruption while calmly sitting/loafing/idling
-            if (!cursorOccluded && cursorNoticeCooldown <= 0f &&
+            // Continuous cursor curiosity interruption while calmly sitting/loafing/idling (even if cursor is over an open window)
+            if (state != CatState.Hidden && !roomHidden && !isPausedFullscreen && cursorNoticeCooldown <= 0f &&
                 (state == CatState.Idle || state == CatState.Sit || state == CatState.Loaf) &&
                 state != CatState.Sleep && sleepiness < 76f)
             {
@@ -3293,6 +3306,7 @@ namespace MinkyDesktopCat
             fx.StatsWorkArea = wa;
             fx.StatsRoomHwnd = currentRoomHwnd;
             fx.StatsAllowTaskbarStrip = allowTaskbarStrip;
+            fx.StatsBypassOcclusion = bypassOcc;
             fx.StatsTaskbarStripH = taskbarStripH;
 
             // Update debug overlay text if active
@@ -3652,6 +3666,22 @@ namespace MinkyDesktopCat
                                     }
                                 }
 
+                                if (afterJumpRoomHwnd != IntPtr.Zero && NativeMethods.IsWindow(afterJumpRoomHwnd))
+                                {
+                                    NativeMethods.RECT ar;
+                                    if (NativeMethods.GetWindowBounds(afterJumpRoomHwnd, out ar))
+                                    {
+                                        currentRoomHwnd = afterJumpRoomHwnd;
+                                        ridingHwnd = afterJumpRoomHwnd;
+                                        ridingRect = ar.ToRectangle();
+                                        afterJumpRoomHwnd = IntPtr.Zero;
+                                        isPerchedOnIcon = false;
+                                        if (afterJumpState == CatState.PounceCursor) pouncePhase = 5;
+                                        SwitchState(afterJumpState, (afterJumpState == CatState.PounceCursor) ? 0.9f : (float)rng.Next(4, 12));
+                                        break;
+                                    }
+                                }
+                                afterJumpRoomHwnd = IntPtr.Zero;
                                 currentRoomHwnd = IntPtr.Zero;
                                 ridingHwnd = IntPtr.Zero;
                                 if (approachGoal == ApproachGoal.BatIconTarget || approachGoal == ApproachGoal.HopToTarget)
@@ -4080,7 +4110,7 @@ namespace MinkyDesktopCat
                                         // Peeking down from top border of large window -> hop cleanly to bottom border of room
                                         float destY = Math.Min(wa.Bottom, pr.Bottom - 2f);
                                         BeginJumpTo(Clamp(catX, pr.Left + 36, pr.Right - 36), destY, false, IntPtr.Zero, CatState.Sit, false, 0);
-                                        // Reattach room ownership on jump end via jumpTargetHwnd? Keep in room:
+                                        afterJumpRoomHwnd = portalHwnd;
                                         currentRoomHwnd = portalHwnd;
                                         ridingHwnd = portalHwnd;
                                         jumpToWindow = false;
@@ -5129,6 +5159,7 @@ namespace MinkyDesktopCat
             jumpToClimb = toClimb;
             jumpClimbSide = climbSideArg;
             jumpTargetHwnd = targetWin;
+            afterJumpRoomHwnd = IntPtr.Zero;
             afterJumpState = afterJump;
             vx = 0f; vy = 0f;
             squashX = 1.18f; squashY = 0.80f;
@@ -5591,10 +5622,17 @@ namespace MinkyDesktopCat
 
             // Z-order room occlusion masking (keeps Desktop Home taskbar floor strip visible)
             int taskbarStripH = (int)Math.Ceiling(86f * s);
-            bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
-                                     (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4) && catY >= wa.Bottom - 18f);
-            IntPtr occRoom = (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5)) ? IntPtr.Zero : currentRoomHwnd;
-            OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, occRoom, wa, allowTaskbarStrip, taskbarStripH);
+            if (ShouldBypassWindowOcclusion())
+            {
+                g.SetClip(new Rectangle(0, 0, canvasSize, canvasSize));
+            }
+            else
+            {
+                bool allowTaskbarStrip = (currentRoomHwnd == IntPtr.Zero && catY >= wa.Bottom - 18f && state != CatState.Fall && !(state == CatState.Jump && jumpPhase == 1)) ||
+                                         (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4) && catY >= wa.Bottom - 18f);
+                IntPtr occRoom = (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5)) ? IntPtr.Zero : currentRoomHwnd;
+                OcclusionUtil.ApplyOcclusionClip(g, winLeft, winTop, canvasSize, canvasSize, allVisibleWindows, occRoom, wa, allowTaskbarStrip, taskbarStripH);
+            }
 
             // Apply crisp pixel clipping against all 4 borders if stepping behind/peeking out!
             if (clipActive)
