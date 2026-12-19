@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Building Marmalade Desktop Cat...
+title Building Minky Desktop Cat...
 
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 set "FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
@@ -41,6 +41,6 @@ if errorlevel 1 (
 
 echo.
 echo [OK] Built DesktopCat.exe successfully!
-echo Launching Marmalade...
+echo Launching Minky...
 start "" "%~dp0DesktopCat.exe"
 timeout /t 2 >nul

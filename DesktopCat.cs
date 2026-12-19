@@ -12,7 +12,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace MarmaladeDesktopCat
+namespace MinkyDesktopCat
 {
     static class Program
     {
@@ -22,12 +22,12 @@ namespace MarmaladeDesktopCat
         static void Main()
         {
             bool createdNew;
-            appMutex = new Mutex(true, "Local\\MarmaladeDesktopCat_SingleInstance_v1", out createdNew);
+            appMutex = new Mutex(true, "Local\\MinkyDesktopCat_SingleInstance_v1", out createdNew);
             if (!createdNew)
             {
                 MessageBox.Show(
-                    "Marmalade is already wandering around your desktop!\nLook for the little orange cat icon in your system tray.",
-                    "Marmalade Desktop Cat",
+                    "Minky is already wandering around your desktop!\nLook for the little orange cat icon in your system tray.",
+                    "Minky Desktop Cat",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
                 return;
@@ -744,7 +744,7 @@ namespace MarmaladeDesktopCat
     internal class CatSettings
     {
         private const string RunKeyPath = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
-        private const string RunValueName = "MarmaladeDesktopCat";
+        private const string RunValueName = "MinkyDesktopCat";
 
         public bool MischiefMode = true;
         public bool ElusiveMode = true;
@@ -760,18 +760,40 @@ namespace MarmaladeDesktopCat
 
         public CatSettings()
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MarmaladeCat");
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MinkyCat");
             configPath = Path.Combine(dir, "settings.ini");
         }
 
         public void Load()
         {
+            string readPath = configPath;
             bool exists = File.Exists(configPath);
+            bool migratedFromLegacy = false;
+            if (!exists)
+            {
+                string legacyPath = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MarmaladeCat"), "settings.ini");
+                if (File.Exists(legacyPath))
+                {
+                    try
+                    {
+                        string dir = Path.GetDirectoryName(configPath);
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        File.Copy(legacyPath, configPath, false);
+                        exists = true;
+                    }
+                    catch
+                    {
+                        readPath = legacyPath;
+                        exists = true;
+                        migratedFromLegacy = true;
+                    }
+                }
+            }
             if (exists)
             {
                 try
                 {
-                    string[] lines = File.ReadAllLines(configPath);
+                    string[] lines = File.ReadAllLines(readPath);
                     for (int i = 0; i < lines.Length; i++)
                     {
                         string line = lines[i].Trim();
@@ -803,6 +825,7 @@ namespace MarmaladeDesktopCat
                     }
                 }
                 catch { }
+                if (migratedFromLegacy) Save();
             }
             else
             {
@@ -841,6 +864,7 @@ namespace MarmaladeDesktopCat
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
                 {
                     if (key == null) return;
+                    key.DeleteValue("MarmaladeDesktopCat", false);
                     if (enable)
                     {
                         string exe = "\"" + Application.ExecutablePath + "\"";
@@ -2300,7 +2324,7 @@ namespace MarmaladeDesktopCat
         {
             trayMenu = new ContextMenuStrip();
 
-            trayMenu.Items.Add("Call Marmalade Here", null, delegate { CallCatToCursor(); });
+            trayMenu.Items.Add("Call Minky Here", null, delegate { CallCatToCursor(); });
             trayMenu.Items.Add("Drop Fish Treat", null, delegate { DropFishTreat(); });
             trayMenu.Items.Add("Toss Yarn Ball", null, delegate { TossYarnBall(); });
             trayMenu.Items.Add("Laser Dot Play (12s)", null, delegate { StartLaserPlay(); });
@@ -2356,7 +2380,7 @@ namespace MarmaladeDesktopCat
             miTidy = new ToolStripMenuItem("Tidy Up Nudged Icons", null, delegate
             {
                 int count = iconHelper.TidyUpIcons();
-                trayIcon.ShowBalloonTip(2000, "Marmalade", count > 0 ? ("Put " + count + " icon(s) back neatly!") : "No icons need tidying right now.", ToolTipIcon.Info);
+                trayIcon.ShowBalloonTip(2000, "Minky", count > 0 ? ("Put " + count + " icon(s) back neatly!") : "No icons need tidying right now.", ToolTipIcon.Info);
             });
             trayMenu.Items.Add(miTidy);
 
@@ -2383,11 +2407,11 @@ namespace MarmaladeDesktopCat
             trayMenu.Items.Add(miShowStats);
 
             trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add("Exit Marmalade", null, delegate { ExitCleanly(); });
+            trayMenu.Items.Add("Exit Minky", null, delegate { ExitCleanly(); });
 
             trayIcon = new NotifyIcon();
             trayIcon.Icon = BuildTrayIcon();
-            trayIcon.Text = "Marmalade - Desktop Cat";
+            trayIcon.Text = "Minky - Desktop Cat";
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += delegate { CallCatToCursor(); };
@@ -3256,7 +3280,7 @@ namespace MarmaladeDesktopCat
             if (trayStatsTimer <= 0f && trayIcon != null)
             {
                 trayStatsTimer = 3.0f;
-                string tip = string.Format("Marmalade | CPU {0}% \u00B7 RAM {1}%", statsHelper.CpuPercent, statsHelper.RamPercent);
+                string tip = string.Format("Minky | CPU {0}% \u00B7 RAM {1}%", statsHelper.CpuPercent, statsHelper.RamPercent);
                 if (tip.Length > 63) tip = tip.Substring(0, 63);
                 trayIcon.Text = tip;
             }
