@@ -1708,7 +1708,7 @@ namespace MinkyDesktopCat
             StringBuilder sb = new StringBuilder();
             sb.Append("You are Minky, a witty orange desktop cat living on the user's Windows PC. ");
             sb.Append("Reply in ONE short, natural spoken sentence (under 20 words), plain text only, no markdown or emojis. ");
-            sb.Append("If the user speaks or writes Hindi, reply in Devanagari Hindi with \"lang\":\"hi-IN\"; otherwise use \"lang\":\"en-IN\". ");
+            sb.Append("IMPORTANT: If the user speaks or writes Hindi OR Hinglish (e.g. 'kaise ho', 'kya hai', 'hindi mein bolo'), always write \"reply\" strictly in Devanagari Hindi script (never Romanized Hinglish) and set \"lang\":\"hi-IN\"; otherwise reply in English and set \"lang\":\"en-IN\". ");
             if (isAudio)
             {
                 sb.Append("Transcribe what the user asked into \"heard\". ");
@@ -2708,6 +2708,7 @@ namespace MinkyDesktopCat
 
         public string ActiveEnVoiceName { get; private set; }
         public string ActiveHiVoiceName { get; private set; }
+        public string LastUsedVoiceName { get; private set; }
         public int Rate = -1;     // SAPI range: -10 (slow) to +10 (fast); -1 or 0 keeps pronunciation clear
         public int Volume = 85;   // 0 to 100
 
@@ -2720,6 +2721,7 @@ namespace MinkyDesktopCat
         {
             ActiveEnVoiceName = "";
             ActiveHiVoiceName = "";
+            LastUsedVoiceName = "";
             Initialize(preferEnName, preferHiName);
         }
 
@@ -2835,10 +2837,10 @@ namespace MinkyDesktopCat
 
             bool wantHindi =
                 (!string.IsNullOrEmpty(langHint) && langHint.StartsWith("hi", StringComparison.OrdinalIgnoreCase)) ||
-                ContainsDevanagari(text);
+                ContainsDevanagari(text) ||
+                LooksLikeHinglish(text);
 
-            // Don't pronounce English text with a Hindi voice when en-IN isn't installed yet;
-            // let caller fall back cleanly to SpeechSynthesizer for English.
+            // Use Zira/en voice for English, Kalpana/hi voice for Hindi; never mix them.
             object chosen = wantHindi ? hiInToken : enInToken;
             if (chosen == null) return false;
 
@@ -2859,9 +2861,11 @@ namespace MinkyDesktopCat
                         return false;
                     }
                     Type vt = spVoice.GetType();
-                    vt.InvokeMember("Voice", BindingFlags.SetProperty | BindingFlags.PutRefDispProperty, null, spVoice, new object[] { chosen });
+                    // COM SAPI.SpVoice.Voice requires PutRefDispProperty ALONE (combining with SetProperty throws ArgumentException!)
+                    vt.InvokeMember("Voice", BindingFlags.PutRefDispProperty, null, spVoice, new object[] { chosen });
                     vt.InvokeMember("Rate", BindingFlags.SetProperty, null, spVoice, new object[] { Rate });
                     vt.InvokeMember("Volume", BindingFlags.SetProperty, null, spVoice, new object[] { Volume });
+                    LastUsedVoiceName = wantHindi ? ActiveHiVoiceName : ActiveEnVoiceName;
                     vt.InvokeMember("Speak", BindingFlags.InvokeMethod, null, spVoice,
                         new object[] { text, SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsNotXML });
                 }
@@ -2939,6 +2943,28 @@ namespace MinkyDesktopCat
                 }
             }
             catch { }
+        }
+
+        public static bool LooksLikeHinglish(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            string[] tokens = s.ToLowerInvariant().Split(new char[] { ' ', ',', '.', '!', '?', ';', ':', '"', '\'', '-', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int hits = 0;
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string w = tokens[i];
+                if (w == "namaste" || w == "kaise" || w == "kya" || w == "hoon" || w == "hun" ||
+                    w == "hai" || w == "hain" || w == "nahi" || w == "nahin" || w == "haan" ||
+                    w == "main" || w == "mera" || w == "meri" || w == "aap" || w == "tum" ||
+                    w == "theek" || w == "thik" || w == "accha" || w == "achha" || w == "batao" ||
+                    w == "bhai" || w == "yaar" || w == "shukriya" || w == "dhanyavaad" || w == "raha" ||
+                    w == "rahi" || w == "mujhe" || w == "tumhe" || w == "bahut" || w == "bilkul")
+                {
+                    hits++;
+                    if (hits >= 2 || w == "namaste" || w == "shukriya" || w == "dhanyavaad") return true;
+                }
+            }
+            return false;
         }
 
         public static bool ContainsDevanagari(string s)
@@ -6326,7 +6352,8 @@ namespace MinkyDesktopCat
                 string aiInfo = "AI: " + aiRouter.LastAiProvider + (aiRouter.LastAiLatencyMs > 0 ? (" (" + aiRouter.LastAiLatencyMs + "ms)") : "");
                 string ttsInfo = "TTS: " + (oneCoreVoice.IsAvailable
                     ? ("OneCore EN=" + (oneCoreVoice.ActiveEnVoiceName.Length > 0 ? oneCoreVoice.ActiveEnVoiceName : "none") +
-                       " HI=" + (oneCoreVoice.ActiveHiVoiceName.Length > 0 ? oneCoreVoice.ActiveHiVoiceName : "none"))
+                       " HI=" + (oneCoreVoice.ActiveHiVoiceName.Length > 0 ? oneCoreVoice.ActiveHiVoiceName : "none") +
+                       (oneCoreVoice.LastUsedVoiceName.Length > 0 ? (" | Last=" + oneCoreVoice.LastUsedVoiceName) : ""))
                     : "Legacy SAPI fallback");
                 string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : ((wakeStatusNote.Length > 0) ? (" | " + wakeStatusNote) : "");
                 fx.DebugText = string.Format(
