@@ -4,9 +4,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
+using System.Speech.Recognition;
+using System.Speech.Synthesis;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -77,6 +80,9 @@ namespace MinkyDesktopCat
         public const int VK_ESCAPE = 0x1B;
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
+        public const uint MOD_ALT = 0x0001;
+        public const uint VK_M = 0x4D;
+        public const int WM_HOTKEY = 0x0312;
 
         public const uint GW_HWNDNEXT = 2;
         public const uint GW_HWNDPREV = 3;
@@ -240,6 +246,12 @@ namespace MinkyDesktopCat
 
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern bool UpdateLayeredWindow(
@@ -760,6 +772,7 @@ namespace MinkyDesktopCat
         public bool SoundEnabled = true;
         public bool PauseInFullscreen = true;
         public bool GrabCursorEnabled = true;
+        public bool VoiceWakeEnabled = true;
         public bool StartWithWindows = true;
         public bool DebugInfo = false;
         public bool ShowStatsOnHover = true;
@@ -817,6 +830,7 @@ namespace MinkyDesktopCat
                         else if (key == "sound") SoundEnabled = ParseBool(val, SoundEnabled);
                         else if (key == "pausefullscreen") PauseInFullscreen = ParseBool(val, PauseInFullscreen);
                         else if (key == "grabcursor") GrabCursorEnabled = ParseBool(val, GrabCursorEnabled);
+                        else if (key == "voicewake") VoiceWakeEnabled = ParseBool(val, VoiceWakeEnabled);
                         else if (key == "startup") StartWithWindows = ParseBool(val, StartWithWindows);
                         else if (key == "debug") DebugInfo = ParseBool(val, DebugInfo);
                         else if (key == "showstats") ShowStatsOnHover = ParseBool(val, ShowStatsOnHover);
@@ -858,6 +872,7 @@ namespace MinkyDesktopCat
                 sb.AppendLine("sound=" + (SoundEnabled ? "1" : "0"));
                 sb.AppendLine("pausefullscreen=" + (PauseInFullscreen ? "1" : "0"));
                 sb.AppendLine("grabcursor=" + (GrabCursorEnabled ? "1" : "0"));
+                sb.AppendLine("voicewake=" + (VoiceWakeEnabled ? "1" : "0"));
                 sb.AppendLine("startup=" + (StartWithWindows ? "1" : "0"));
                 sb.AppendLine("debug=" + (DebugInfo ? "1" : "0"));
                 sb.AppendLine("showstats=" + (ShowStatsOnHover ? "1" : "0"));
@@ -1245,6 +1260,204 @@ namespace MinkyDesktopCat
             }
 
             SampleMemory();
+        }
+    }
+
+    internal class VoiceWakeHelper : IDisposable
+    {
+        private readonly Control marshalControl;
+        private readonly Action<string, float> onWakeCallback;
+        private SpeechRecognitionEngine recognizer;
+        private bool isRunning = false;
+        private bool isPaused = false;
+        private bool disposed = false;
+        private DateTime lastTriggerUtc = DateTime.MinValue;
+        private readonly object syncLock = new object();
+
+        public string StatusText = "Off";
+        public string LastHeardPhrase = "";
+        public float LastConfidence = 0f;
+
+        public VoiceWakeHelper(Control owner, Action<string, float> callback)
+        {
+            marshalControl = owner;
+            onWakeCallback = callback;
+        }
+
+        private static RecognizerInfo PickRecognizer()
+        {
+            System.Collections.ObjectModel.ReadOnlyCollection<RecognizerInfo> list = SpeechRecognitionEngine.InstalledRecognizers();
+            if (list == null || list.Count == 0) return null;
+
+            CultureInfo ui = CultureInfo.CurrentUICulture;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Culture != null && list[i].Culture.Name.Equals(ui.Name, StringComparison.OrdinalIgnoreCase))
+                    return list[i];
+            }
+            string[] preferred = new string[] { "en-US", "en-IN", "en-GB" };
+            for (int p = 0; p < preferred.Length; p++)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i].Culture != null && list[i].Culture.Name.Equals(preferred[p], StringComparison.OrdinalIgnoreCase))
+                        return list[i];
+                }
+            }
+            return list[0];
+        }
+
+        public void Start()
+        {
+            lock (syncLock)
+            {
+                if (disposed) return;
+                if (isRunning)
+                {
+                    if (isPaused) ResumeInternal();
+                    return;
+                }
+                try
+                {
+                    RecognizerInfo info = PickRecognizer();
+                    if (info == null)
+                    {
+                        StatusText = "Recognizer unavailable (Alt+M only)";
+                        return;
+                    }
+                    SpeechRecognitionEngine eng = new SpeechRecognitionEngine(info);
+                    Choices phrases = new Choices();
+                    phrases.Add(new string[] { "Minky", "Hey Minky", "Hi Minky", "Hello Minky" });
+                    GrammarBuilder gb = new GrammarBuilder();
+                    gb.Culture = info.Culture;
+                    gb.Append(phrases);
+                    Grammar grammar = new Grammar(gb);
+                    eng.LoadGrammar(grammar);
+                    eng.SpeechRecognized += OnSpeechRecognized;
+                    eng.SetInputToDefaultAudioDevice();
+                    eng.RecognizeAsync(RecognizeMode.Multiple);
+
+                    recognizer = eng;
+                    isRunning = true;
+                    isPaused = false;
+                    StatusText = "Listening (" + (info.Culture != null ? info.Culture.Name : "default") + ")";
+                }
+                catch
+                {
+                    CleanupRecognizer();
+                    StatusText = "No mic / Alt+M only";
+                }
+            }
+        }
+
+        public void Stop()
+        {
+            lock (syncLock)
+            {
+                CleanupRecognizer();
+                isRunning = false;
+                isPaused = false;
+                StatusText = "Off";
+            }
+        }
+
+        public void Pause()
+        {
+            lock (syncLock)
+            {
+                if (!isRunning || isPaused || recognizer == null) return;
+                try
+                {
+                    recognizer.RecognizeAsyncCancel();
+                    isPaused = true;
+                    StatusText = "Paused";
+                }
+                catch { }
+            }
+        }
+
+        public void Resume()
+        {
+            lock (syncLock)
+            {
+                if (!isRunning || !isPaused || disposed) return;
+                ResumeInternal();
+            }
+        }
+
+        private void ResumeInternal()
+        {
+            if (recognizer == null) return;
+            try
+            {
+                recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                isPaused = false;
+                StatusText = "Listening (" + (recognizer.RecognizerInfo.Culture != null ? recognizer.RecognizerInfo.Culture.Name : "default") + ")";
+            }
+            catch
+            {
+                CleanupRecognizer();
+                isRunning = false;
+                isPaused = false;
+                StatusText = "No mic / Alt+M only";
+            }
+        }
+
+        private void OnSpeechRecognized(object sender, SpeechRecognizedEventArgs e)
+        {
+            if (e == null || e.Result == null) return;
+            string text = e.Result.Text;
+            float conf = e.Result.Confidence;
+            if (string.IsNullOrEmpty(text)) return;
+
+            string norm = text.Trim().ToLowerInvariant();
+            bool isSingleWord = (norm == "minky");
+            float threshold = isSingleWord ? 0.58f : 0.45f;
+            if (conf < threshold) return;
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastTriggerUtc).TotalSeconds < 2.5) return;
+            lastTriggerUtc = now;
+
+            LastHeardPhrase = text;
+            LastConfidence = conf;
+
+            if (marshalControl != null && !marshalControl.IsDisposed && marshalControl.IsHandleCreated)
+            {
+                try
+                {
+                    marshalControl.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (!disposed && onWakeCallback != null)
+                            onWakeCallback(text, conf);
+                    }));
+                }
+                catch { }
+            }
+        }
+
+        private void CleanupRecognizer()
+        {
+            if (recognizer != null)
+            {
+                SpeechRecognitionEngine eng = recognizer;
+                recognizer = null;
+                try { eng.SpeechRecognized -= OnSpeechRecognized; } catch { }
+                try { eng.RecognizeAsyncCancel(); } catch { }
+                try { eng.Dispose(); } catch { }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (syncLock)
+            {
+                if (disposed) return;
+                disposed = true;
+                CleanupRecognizer();
+                isRunning = false;
+                isPaused = false;
+            }
         }
     }
 
@@ -2025,12 +2238,16 @@ namespace MinkyDesktopCat
         private readonly CatSettings settings = new CatSettings();
         private readonly DesktopIconHelper iconHelper = new DesktopIconHelper();
         private readonly SystemStatsHelper statsHelper = new SystemStatsHelper();
+        private VoiceWakeHelper voiceWake;
+        private const int WakeHotKeyId = 0x4D4B; // Alt+M global hotkey
+        private bool hotKeyRegistered = false;
+        private string wakeStatusNote = "";
         private readonly FxOverlay fx = new FxOverlay();
         private readonly Random rng = new Random();
         private readonly System.Windows.Forms.Timer tickTimer = new System.Windows.Forms.Timer();
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
-        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miGrabCursor, miStartup, miSmall, miMed, miBig, miTidy, miDebug, miShowStats;
+        private ToolStripMenuItem miMischief, miElusive, miSound, miFullscreen, miGrabCursor, miVoiceWake, miStartup, miSmall, miMed, miBig, miTidy, miDebug, miShowStats;
         private ToolStripMenuItem miMoodNatural, miMoodSleepy, miMoodPlayful;
 
         private List<WindowRoom> rooms = new List<WindowRoom>();
@@ -2272,6 +2489,14 @@ namespace MinkyDesktopCat
             SetupTray();
             InitCooldowns();
 
+            voiceWake = new VoiceWakeHelper(this, delegate(string phrase, float conf)
+            {
+                if (!isPausedFullscreen)
+                    TriggerWakeGreeting("voice: \"" + phrase + "\" (" + conf.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+            });
+            if (settings.VoiceWakeEnabled)
+                voiceWake.Start();
+
             MouseDown += OnCatMouseDown;
             MouseMove += OnCatMouseMove;
             MouseUp += OnCatMouseUp;
@@ -2453,6 +2678,21 @@ namespace MinkyDesktopCat
             miSound.Checked = settings.SoundEnabled;
             miSound.Click += delegate { settings.SoundEnabled = !settings.SoundEnabled; miSound.Checked = settings.SoundEnabled; settings.Save(); if (settings.SoundEnabled) TrySpeak(CatVoiceKind.Meow, true); };
             trayMenu.Items.Add(miSound);
+
+            miVoiceWake = new ToolStripMenuItem("Voice Wake (\"Hey Minky\")");
+            miVoiceWake.Checked = settings.VoiceWakeEnabled;
+            miVoiceWake.Click += delegate
+            {
+                settings.VoiceWakeEnabled = !settings.VoiceWakeEnabled;
+                miVoiceWake.Checked = settings.VoiceWakeEnabled;
+                if (voiceWake != null)
+                {
+                    if (settings.VoiceWakeEnabled && !isPausedFullscreen) voiceWake.Start();
+                    else voiceWake.Stop();
+                }
+                settings.Save();
+            };
+            trayMenu.Items.Add(miVoiceWake);
 
             miFullscreen = new ToolStripMenuItem("Pause in Fullscreen Apps");
             miFullscreen.Checked = settings.PauseInFullscreen;
@@ -2690,9 +2930,47 @@ namespace MinkyDesktopCat
             Close();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                hotKeyRegistered = NativeMethods.RegisterHotKey(Handle, WakeHotKeyId, NativeMethods.MOD_ALT, NativeMethods.VK_M);
+            }
+            catch { hotKeyRegistered = false; }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == WakeHotKeyId)
+            {
+                if (!isPausedFullscreen)
+                    TriggerWakeGreeting("hotkey");
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private void TriggerWakeGreeting(string source)
+        {
+            wakeStatusNote = "Wake: " + source;
+            happyBlinkTimer = 1.4f;
+            TrySpeak(CatVoiceKind.Trill, true);
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             ReleaseCursorGrab(false);
+            if (hotKeyRegistered)
+            {
+                try { NativeMethods.UnregisterHotKey(Handle, WakeHotKeyId); } catch { }
+                hotKeyRegistered = false;
+            }
+            if (voiceWake != null)
+            {
+                voiceWake.Dispose();
+                voiceWake = null;
+            }
             tickTimer.Stop();
             if (trayIcon != null)
             {
@@ -2878,11 +3156,13 @@ namespace MinkyDesktopCat
                     if (isPausedFullscreen)
                     {
                         if (state == CatState.GrabCursorRun) ReleaseCursorGrab(false);
+                        if (voiceWake != null) voiceWake.Pause();
                         Visible = false;
                         fx.Visible = false;
                     }
                     else
                     {
+                        if (voiceWake != null && settings.VoiceWakeEnabled) voiceWake.Resume();
                         fx.Visible = true;
                         Visible = true;
                         RenderCat();
@@ -3444,10 +3724,13 @@ namespace MinkyDesktopCat
             {
                 string roomLabel = (currentRoomHwnd == IntPtr.Zero) ? "Desktop Home" : ("Room 0x" + currentRoomHwnd.ToString("X"));
                 fx.DebugVisible = true;
-                string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : "";
+                string voiceInfo = (voiceWake != null)
+                    ? ("Voice: " + voiceWake.StatusText + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
+                    : "Voice: Off";
+                string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : ((wakeStatusNote.Length > 0) ? (" | " + wakeStatusNote) : "");
                 fx.DebugText = string.Format(
-                    "{0} | State: {1} | Last: {2}{8}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
-                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote);
+                    "{0} | State: {1} | Last: {2}{8}\n{9}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo);
             }
             else
             {

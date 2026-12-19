@@ -17,11 +17,30 @@ if not exist "%CSC%" (
     exit /b 1
 )
 
+set "SPEECH_DLL=%FW%\WPF\System.Speech.dll"
+if not exist "%SPEECH_DLL%" (
+    for /f "delims=" %%F in ('dir /b /s /o-n "%WINDIR%\Microsoft.NET\assembly\GAC_MSIL\System.Speech\System.Speech.dll" 2^>nul') do (
+        if not exist "%SPEECH_DLL%" set "SPEECH_DLL=%%F"
+    )
+)
+if not exist "%SPEECH_DLL%" (
+    for /f "delims=" %%F in ('dir /b /s /o-n "%WINDIR%\assembly\GAC_MSIL\System.Speech\System.Speech.dll" 2^>nul') do (
+        if not exist "%SPEECH_DLL%" set "SPEECH_DLL=%%F"
+    )
+)
+if not exist "%SPEECH_DLL%" (
+    echo [ERROR] Built-in Windows System.Speech.dll was not found.
+    echo Ensure ".NET Framework 4.8" is installed and try again.
+    pause
+    exit /b 1
+)
+
 echo Stopping any running DesktopCat.exe...
 taskkill /IM DesktopCat.exe /F >nul 2>&1
 
 echo Compiling DesktopCat.cs using:
 echo   %CSC%
+echo   %SPEECH_DLL%
 echo.
 
 "%CSC%" /noconfig /target:winexe /optimize+ /platform:anycpu /codepage:65001 ^
@@ -29,6 +48,7 @@ echo.
     /r:"%FW%\System.Core.dll" ^
     /r:"%FW%\System.Drawing.dll" ^
     /r:"%FW%\System.Windows.Forms.dll" ^
+    /r:"%SPEECH_DLL%" ^
     /out:"%~dp0DesktopCat.exe" ^
     "%~dp0DesktopCat.cs"
 
