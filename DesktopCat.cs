@@ -2767,17 +2767,21 @@ namespace MinkyDesktopCat
                         string name = GetTokenAttr(token, "Name");
                         string lang = GetTokenAttr(token, "Language");
 
-                        bool isEnIn =
-                            lang.IndexOf("4009", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        bool isEnVoice =
+                            (!string.IsNullOrEmpty(preferEnName) && name.IndexOf(preferEnName, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            name.IndexOf("Zira", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             name.IndexOf("Heera", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            name.IndexOf("Ravi", StringComparison.OrdinalIgnoreCase) >= 0;
+                            name.IndexOf("Ravi", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            lang.IndexOf("4009", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            lang.Equals("409", StringComparison.OrdinalIgnoreCase) ||
+                            lang.Equals("0409", StringComparison.OrdinalIgnoreCase);
 
                         bool isHiIn =
                             lang.IndexOf("439", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             name.IndexOf("Kalpana", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             name.IndexOf("Hemant", StringComparison.OrdinalIgnoreCase) >= 0;
 
-                        if (isEnIn)
+                        if (isEnVoice)
                         {
                             bool preferred = !string.IsNullOrEmpty(preferEnName) &&
                                              name.IndexOf(preferEnName, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -2992,13 +2996,18 @@ namespace MinkyDesktopCat
         private SpeechRecognitionEngine recognizer;
         private bool isRunning = false;
         private bool isPaused = false;
+        private bool wantListening = false;
+        private bool engineActive = false;
         private bool disposed = false;
+        private string activeCulture = "default";
         private DateTime lastTriggerUtc = DateTime.MinValue;
+        private DateTime lastRestartUtc = DateTime.MinValue;
         private readonly object syncLock = new object();
 
         public string StatusText = "Off";
         public string LastHeardPhrase = "";
         public float LastConfidence = 0f;
+        public int LiveAudioLevel = 0;
 
         public VoiceWakeHelper(Control owner, Action<string, float> callback)
         {
@@ -3034,41 +3043,69 @@ namespace MinkyDesktopCat
             lock (syncLock)
             {
                 if (disposed) return;
-                if (isRunning)
+                wantListening = true;
+                isPaused = false;
+                if (isRunning && engineActive && recognizer != null)
                 {
-                    if (isPaused) ResumeInternal();
+                    StatusText = "Listening (" + activeCulture + ")";
                     return;
                 }
-                try
-                {
-                    RecognizerInfo info = PickRecognizer();
-                    if (info == null)
-                    {
-                        StatusText = "Recognizer unavailable (Alt+M only)";
-                        return;
-                    }
-                    SpeechRecognitionEngine eng = new SpeechRecognitionEngine(info);
-                    Choices phrases = new Choices();
-                    phrases.Add(new string[] { "Minky", "Hey Minky", "Hi Minky", "Hello Minky" });
-                    GrammarBuilder gb = new GrammarBuilder();
-                    gb.Culture = info.Culture;
-                    gb.Append(phrases);
-                    Grammar grammar = new Grammar(gb);
-                    eng.LoadGrammar(grammar);
-                    eng.SpeechRecognized += OnSpeechRecognized;
-                    eng.SetInputToDefaultAudioDevice();
-                    eng.RecognizeAsync(RecognizeMode.Multiple);
+                CreateAndStartRecognizerLocked();
+            }
+        }
 
-                    recognizer = eng;
-                    isRunning = true;
-                    isPaused = false;
-                    StatusText = "Listening (" + (info.Culture != null ? info.Culture.Name : "default") + ")";
-                }
-                catch
+        private void CreateAndStartRecognizerLocked()
+        {
+            if (disposed) return;
+            CleanupRecognizer();
+            lastRestartUtc = DateTime.UtcNow;
+            try
+            {
+                RecognizerInfo info = PickRecognizer();
+                if (info == null)
                 {
-                    CleanupRecognizer();
-                    StatusText = "No mic / Alt+M only";
+                    isRunning = false;
+                    engineActive = false;
+                    StatusText = "Recognizer unavailable (Alt+M only)";
+                    return;
                 }
+                SpeechRecognitionEngine eng = new SpeechRecognitionEngine(info);
+                Choices phrases = new Choices();
+                phrases.Add(new string[]
+                {
+                    "Minky", "Minki", "Minkey",
+                    "Hey Minky", "Hey Minki", "Hey Minkey",
+                    "Hi Minky", "Hi Minki",
+                    "Hello Minky", "Okay Minky", "Wake up Minky"
+                });
+                GrammarBuilder gb = new GrammarBuilder();
+                gb.Culture = info.Culture;
+                gb.Append(phrases);
+                Grammar grammar = new Grammar(gb);
+                eng.LoadGrammar(grammar);
+                eng.InitialSilenceTimeout = TimeSpan.Zero;
+                eng.BabbleTimeout = TimeSpan.Zero;
+                eng.EndSilenceTimeout = TimeSpan.FromSeconds(0.45);
+                eng.SpeechRecognized += OnSpeechRecognized;
+                eng.SpeechRecognitionRejected += OnSpeechRejected;
+                eng.AudioLevelUpdated += OnAudioLevelUpdated;
+                eng.RecognizeCompleted += OnRecognizeCompleted;
+                eng.SetInputToDefaultAudioDevice();
+                eng.RecognizeAsync(RecognizeMode.Multiple);
+
+                recognizer = eng;
+                activeCulture = (info.Culture != null) ? info.Culture.Name : "default";
+                isRunning = true;
+                isPaused = false;
+                engineActive = true;
+                StatusText = "Listening (" + activeCulture + ")";
+            }
+            catch
+            {
+                CleanupRecognizer();
+                isRunning = false;
+                engineActive = false;
+                StatusText = "No mic / retrying";
             }
         }
 
@@ -3076,9 +3113,11 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                CleanupRecognizer();
-                isRunning = false;
+                wantListening = false;
                 isPaused = false;
+                isRunning = false;
+                engineActive = false;
+                CleanupRecognizer();
                 StatusText = "Off";
             }
         }
@@ -3087,14 +3126,13 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                if (!isRunning || isPaused || recognizer == null) return;
-                try
+                if (disposed) return;
+                isPaused = true;
+                if (recognizer != null && engineActive)
                 {
-                    recognizer.RecognizeAsyncCancel();
-                    isPaused = true;
-                    StatusText = "Paused";
+                    try { recognizer.RecognizeAsyncCancel(); } catch { }
                 }
-                catch { }
+                StatusText = "Paused";
             }
         }
 
@@ -3102,27 +3140,78 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                if (!isRunning || !isPaused || disposed) return;
-                ResumeInternal();
+                if (disposed || !wantListening) return;
+                isPaused = false;
+                if (recognizer != null && engineActive)
+                {
+                    StatusText = "Listening (" + activeCulture + ")";
+                    return;
+                }
+                // Wait for async cancel to finish cleanly via OnRecognizeCompleted, or restart right away if stopped
+                if (recognizer != null && !engineActive)
+                {
+                    try
+                    {
+                        recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                        engineActive = true;
+                        isRunning = true;
+                        StatusText = "Listening (" + activeCulture + ")";
+                        return;
+                    }
+                    catch
+                    {
+                        CreateAndStartRecognizerLocked();
+                        return;
+                    }
+                }
+                CreateAndStartRecognizerLocked();
             }
         }
 
-        private void ResumeInternal()
+        public void EnsureListening()
         {
-            if (recognizer == null) return;
-            try
+            lock (syncLock)
             {
-                recognizer.RecognizeAsync(RecognizeMode.Multiple);
-                isPaused = false;
-                StatusText = "Listening (" + (recognizer.RecognizerInfo.Culture != null ? recognizer.RecognizerInfo.Culture.Name : "default") + ")";
+                if (disposed || !wantListening || isPaused) return;
+                if (recognizer != null && engineActive) return;
+                if ((DateTime.UtcNow - lastRestartUtc).TotalSeconds < 1.5) return;
+                CreateAndStartRecognizerLocked();
             }
-            catch
+        }
+
+        private void OnAudioLevelUpdated(object sender, AudioLevelUpdatedEventArgs e)
+        {
+            if (e != null) LiveAudioLevel = e.AudioLevel;
+        }
+
+        private void OnRecognizeCompleted(object sender, RecognizeCompletedEventArgs e)
+        {
+            lock (syncLock)
             {
-                CleanupRecognizer();
-                isRunning = false;
-                isPaused = false;
-                StatusText = "No mic / Alt+M only";
+                if (!object.ReferenceEquals(sender, recognizer)) return;
+                engineActive = false;
+                if (disposed || !wantListening || isPaused) return;
+                // Auto-restart seamlessly if recognition ever stopped unexpectedly while always-on!
+                try
+                {
+                    recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                    engineActive = true;
+                    isRunning = true;
+                    StatusText = "Listening (" + activeCulture + ")";
+                }
+                catch
+                {
+                    if ((DateTime.UtcNow - lastRestartUtc).TotalSeconds >= 1.5)
+                        CreateAndStartRecognizerLocked();
+                }
             }
+        }
+
+        private void OnSpeechRejected(object sender, SpeechRecognitionRejectedEventArgs e)
+        {
+            if (e == null || e.Result == null) return;
+            LastHeardPhrase = "(missed: " + e.Result.Text + ")";
+            LastConfidence = e.Result.Confidence;
         }
 
         private void OnSpeechRecognized(object sender, SpeechRecognizedEventArgs e)
@@ -3132,17 +3221,21 @@ namespace MinkyDesktopCat
             float conf = e.Result.Confidence;
             if (string.IsNullOrEmpty(text)) return;
 
-            string norm = text.Trim().ToLowerInvariant();
-            bool isSingleWord = (norm == "minky");
-            float threshold = isSingleWord ? 0.58f : 0.45f;
-            if (conf < threshold) return;
-
-            DateTime now = DateTime.UtcNow;
-            if ((now - lastTriggerUtc).TotalSeconds < 2.5) return;
-            lastTriggerUtc = now;
-
             LastHeardPhrase = text;
             LastConfidence = conf;
+
+            string norm = text.Trim().ToLowerInvariant();
+            bool isSingleWord = (norm == "minky" || norm == "minki" || norm == "minkey");
+            float threshold = isSingleWord ? 0.38f : 0.30f;
+            if (conf < threshold)
+            {
+                LastHeardPhrase = text + " (low)";
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastTriggerUtc).TotalSeconds < 2.2) return;
+            lastTriggerUtc = now;
 
             if (marshalControl != null && !marshalControl.IsDisposed && marshalControl.IsHandleCreated)
             {
@@ -3164,7 +3257,11 @@ namespace MinkyDesktopCat
             {
                 SpeechRecognitionEngine eng = recognizer;
                 recognizer = null;
+                engineActive = false;
                 try { eng.SpeechRecognized -= OnSpeechRecognized; } catch { }
+                try { eng.SpeechRecognitionRejected -= OnSpeechRejected; } catch { }
+                try { eng.AudioLevelUpdated -= OnAudioLevelUpdated; } catch { }
+                try { eng.RecognizeCompleted -= OnRecognizeCompleted; } catch { }
                 try { eng.RecognizeAsyncCancel(); } catch { }
                 try { eng.Dispose(); } catch { }
             }
@@ -3176,9 +3273,10 @@ namespace MinkyDesktopCat
             {
                 if (disposed) return;
                 disposed = true;
+                wantListening = false;
+                isPaused = true;
                 CleanupRecognizer();
                 isRunning = false;
-                isPaused = false;
             }
         }
     }
@@ -4152,7 +4250,8 @@ namespace MinkyDesktopCat
         private readonly DesktopIconHelper iconHelper = new DesktopIconHelper();
         private readonly SystemStatsHelper statsHelper = new SystemStatsHelper();
         private VoiceWakeHelper voiceWake;
-        private readonly OneCoreVoiceHelper oneCoreVoice = new OneCoreVoiceHelper("Heera", "Kalpana");
+        private readonly OneCoreVoiceHelper oneCoreVoice = new OneCoreVoiceHelper("Zira", "Kalpana");
+        private float voiceWatchdogTimer = 2.0f;
         private SpeechSynthesizer speechSynth;
         private bool isTtsSpeaking = false;
         private float ttsResumeDelay = 0f;
@@ -5633,6 +5732,16 @@ namespace MinkyDesktopCat
                 if (ttsResumeDelay <= 0f && voiceWake != null && settings.VoiceWakeEnabled && !isPausedFullscreen)
                     voiceWake.Resume();
             }
+            voiceWatchdogTimer -= dt;
+            if (voiceWatchdogTimer <= 0f)
+            {
+                voiceWatchdogTimer = 2.0f;
+                if (voiceWake != null && settings.VoiceWakeEnabled && !isPausedFullscreen &&
+                    !isTtsSpeaking && !isAiTurnActive && !isRecordingVoiceQuestion && !waitingForRecHandoff)
+                {
+                    voiceWake.EnsureListening();
+                }
+            }
             if (waitingForRecHandoff)
             {
                 recHandoffTimer -= dt;
@@ -6212,7 +6321,7 @@ namespace MinkyDesktopCat
                 string roomLabel = (currentRoomHwnd == IntPtr.Zero) ? "Desktop Home" : ("Room 0x" + currentRoomHwnd.ToString("X"));
                 fx.DebugVisible = true;
                 string voiceInfo = (voiceWake != null)
-                    ? ("Voice: " + voiceWake.StatusText + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
+                    ? ("Voice: " + voiceWake.StatusText + " [lvl=" + voiceWake.LiveAudioLevel + "]" + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
                     : "Voice: Off";
                 string aiInfo = "AI: " + aiRouter.LastAiProvider + (aiRouter.LastAiLatencyMs > 0 ? (" (" + aiRouter.LastAiLatencyMs + "ms)") : "");
                 string ttsInfo = "TTS: " + (oneCoreVoice.IsAvailable
