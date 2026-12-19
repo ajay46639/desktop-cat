@@ -53,7 +53,8 @@ cd desktop-cat
 
 ### 🐈 Real Feline Physics & Behavior
 - **Zero fake levitation:** Every jump is a true 3-phase ballistic parabola (**crouch anticipation → gravity arc → landing recovery**).
-- **Top-edge & tab-bar hanging + run-up climbing:** Walks back for a runway, crouches, sprints into an edge-support kick against a small window's border, climbs paw-over-paw, hangs with both front paws (`HangEdge`) off small window lips or maximized browser/app tab bars with dangling paws, contact shadows, subtle re-grips & pendulum swing, then mantles up (small windows), jumps off, or drops safely.
+- **Top-edge & tab-bar hanging + parkour traverse loop:** Walks back for a long ground runway, crouches, sprints into a side-edge wall-kick support brace (`ParkourTraverse`), pushes up onto the top/tab bar lip, hangs with both front paws (`HangEdge`), contact shadows, subtle re-grips & pendulum swing, shimmies hand-over-hand sideways (even across side-by-side windows), then drops or arcs safely back to the ground.
+- **Opposite-side edge portals:** Slips smoothly into a left/right screen or window edge using pixel-exact clipping, pauses briefly out of sight, then peeks and emerges from the **opposite** side edge.
 - **Smooth natural turning:** Eased pivot turns with velocity braking and cursor-crossing deadzone hysteresis prevent instant mirror flips or ping-ponging.
 - **Natural formant cat voices:** In-memory 22050 Hz PCM formant synthesis (soft meows, trills, purrs, sleepy sighs, squeaks) with non-overlapping playback and long contextual cooldowns.
 - **4 cozy sleep poses:** Curled cinnamon roll, loaf nap, chin-down flat nap, and belly stretch — with gentle breathing, occasional ear twitches, dream paw flicks, and sparse `z` bubbles.
@@ -62,7 +63,7 @@ cd desktop-cat
 ### 🖱️ Mouse & Mischief Interactions
 - **Radius neck-pivoted head & ear tracking:** Head rotates smoothly around the neck joint (`-26°..+22°`), ears swivel, and pupils track your cursor within `42–360px` (turning around smoothly if your cursor stays behind it).
 - **Stable-cursor run-up pounce:** Leave your mouse still in range (`1.8–3.6s`) and Minky locks on, butt-wiggles, sprints a short run-up, and launches a parabolic jump pounce (looking around with `?` if you move away mid-air!).
-- **Playful cursor grab-and-run:** Occasionally stalks, runs up, leaps over any desktop area or open window, carries your cursor in its paws for `3–5s`, then brakes smoothly and drops it cleanly. Press `Escape`, click a mouse button, or pull your cursor away hard (`>110px`) to release immediately (`grabcursor=1` in `settings.ini`; zero `ClipCursor`).
+- **Playful cursor grab-and-run:** Occasionally stalks, runs up, leaps over any desktop area or open window, carries your cursor in its paws for `3–5s` (even descending from high windows to sprint across the taskbar), then brakes smoothly and drops it cleanly. Press `Escape`, click a mouse button, or pull your cursor away hard (`>120px`) to release immediately (`grabcursor=1` in `settings.ini`; zero `ClipCursor`). Note: Windows UIPI blocks moving the cursor over elevated **(Administrator)** windows unless Minky is also run as Administrator; normal apps and the desktop work directly.
 - **Hover CPU & RAM tag:** Hovering briefly over Minky displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
@@ -79,6 +80,8 @@ cd desktop-cat
 | --- | --- |
 | **Call Minky Here** | Drops Minky right above your cursor |
 | **Hang on Active Window Edge** | Hangs Minky by its front paws from the active/nearest window top lip or browser tab bar |
+| **Do Edge Parkour Loop** | Runs the full runway → wall-kick brace → top/tab hang → sideways shimmy → drop sequence |
+| **Edge-to-Edge Portal** | Slips inside the nearer side edge and peeks back out from the opposite side |
 | **Steal My Cursor!** | Triggers an on-demand cursor grab-and-run sequence (`Escape` or pull away to drop) |
 | **Drop Fish Treat** | Drops a fish treat for Minky to eat |
 | **Toss Yarn Ball** | Launches a bouncy yarn ball across the desktop & window roofs |

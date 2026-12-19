@@ -30,8 +30,10 @@ WHAT MINKY DOES
     smooth eased turn-around pivots with cursor-crossing deadzone hysteresis, front-paw
     window/tab-bar edge hanging (HangEdge) on both small floating windows and maximized
     browser/app tab strips (with contact shadows, re-grips, pendulum swing, and jump-off/drop
-    exits), and multi-phase climbing (run-up -> sprint -> edge-support kick -> paw-over-paw
-    ascent -> roof hang -> mantle up) onto small restored floating windows.
+    exits), the full Edge Parkour Loop (long ground run-up -> side-edge wall-kick support ->
+    top/tab hang -> alternating hand-over-hand sideways shimmy across side-by-side windows ->
+    drop/arc to ground), and opposite-side edge portals (slip inside a left/right screen or
+    window edge and peek back out from the opposite side).
   - True per-window room ownership & Z-order occlusion: switching apps naturally occludes
     Minky behind foreground windows (with automatic click-through), while dragging, jumping,
     falling, pouncing, and cursor grabs stay clearly visible above open windows. Minimizing
@@ -59,7 +61,9 @@ WHAT MINKY DOES
     (showing "?" if you move the cursor mid-air).
   - Cursor grab-and-run: stalks, runs up, leaps over desktop or any open window, carries
     your cursor for 3-5s, then brakes and releases it cleanly. Press Escape, click a mouse
-    button, or pull away (>110px) to drop immediately (grabcursor=1 in settings.ini; no ClipCursor).
+    button, or pull away (>120px) to drop immediately (grabcursor=1 in settings.ini; no ClipCursor).
+    Note: Windows UIPI blocks moving the cursor over elevated (Administrator) windows unless
+    Minky is also run as Administrator; normal apps and the desktop work directly.
   - Hover CPU/RAM tag: hovering briefly over Minky displays a compact "CPU xx%  RAM xx%"
     pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
     GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
@@ -68,7 +72,7 @@ WHAT MINKY DOES
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
     or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
-  - Call Minky Here / Hang on Active Window Edge / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Call Minky Here / Hang on Active Window Edge / Do Edge Parkour Loop / Edge-to-Edge Portal / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
   - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Show CPU/RAM Tag on Hover,
     Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
