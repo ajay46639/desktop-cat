@@ -1999,6 +1999,7 @@ namespace MinkyDesktopCat
         PressBell,
         PushMug,
         VisitWindow,
+        EdgePortal,
         ClimbWindow,
         LedgeDangle,
         EdgeParkour,
@@ -2135,6 +2136,13 @@ namespace MinkyDesktopCat
         private IntPtr portalHwnd = IntPtr.Zero;
         private int portalEdgeKind = 0; // 0:Left, 1:Right, 2:Top, 3:Bottom
         private bool exitToHomePending = false;
+        private bool oppositePortalPending = false;
+        private int oppositePortalExitSide = 0; // 1 = emerge Right, 2 = emerge Left
+        private IntPtr oppositePortalWindowHwnd = IntPtr.Zero;
+        private float oppositePortalExitY = 0f;
+        private bool oppositePortalWasHanging = false;
+        private bool oppositePortalMidPeekHop = false;
+        private bool oppositePortalQuickPeek = false;
 
         // 3-phase Ballistic Jump state
         private int jumpPhase = 0; // 0: crouch anticipation, 1: parabolic flight, 2: landing recovery
@@ -2417,6 +2425,7 @@ namespace MinkyDesktopCat
             trayMenu.Items.Add("Call Minky Here", null, delegate { CallCatToCursor(); });
             trayMenu.Items.Add("Hang on Active Window Edge", null, delegate { HangOnForegroundOrNearestWindow(); });
             trayMenu.Items.Add("Do Edge Parkour Loop", null, delegate { BeginEdgeParkourLoop(true); });
+            trayMenu.Items.Add("Edge-to-Edge Portal", null, delegate { TriggerEdgePortalNow(); });
             trayMenu.Items.Add("Steal My Cursor!", null, delegate { StealCursorNow(); });
             trayMenu.Items.Add("Drop Fish Treat", null, delegate { DropFishTreat(); });
             trayMenu.Items.Add("Toss Yarn Ball", null, delegate { TossYarnBall(); });
@@ -2735,6 +2744,9 @@ namespace MinkyDesktopCat
                 dragOffX = catX - dragStartCursor.X;
                 dragOffY = catY - dragStartCursor.Y;
                 clipActive = false;
+                oppositePortalPending = false;
+                oppositePortalMidPeekHop = false;
+                oppositePortalQuickPeek = false;
                 approachGoal = ApproachGoal.None;
                 currentRoomHwnd = IntPtr.Zero;
                 ridingHwnd = IntPtr.Zero;
@@ -2967,6 +2979,7 @@ namespace MinkyDesktopCat
                     currentRoomHwnd = IntPtr.Zero;
                     ridingHwnd = IntPtr.Zero;
                     clipActive = false;
+                    oppositePortalPending = false;
                     approachGoal = ApproachGoal.None;
                     if (roomHidden)
                     {
@@ -2997,6 +3010,7 @@ namespace MinkyDesktopCat
                         ridingHwnd = IntPtr.Zero;
                         roomHidden = false;
                         clipActive = false;
+                        oppositePortalPending = false;
                         approachGoal = ApproachGoal.None;
                         SwitchState(CatState.Hidden, 1.5f);
                     }
@@ -4242,7 +4256,11 @@ namespace MinkyDesktopCat
                 case CatState.Hidden:
                     if (stateTimer <= 0f)
                     {
-                        if (exitToHomePending)
+                        if (oppositePortalPending)
+                        {
+                            BeginOppositeEdgeEmerge();
+                        }
+                        else if (exitToHomePending)
                         {
                             exitToHomePending = false;
                             BeginPeekAtHome();
@@ -4266,7 +4284,8 @@ namespace MinkyDesktopCat
                             if (stateTimer <= 0f)
                             {
                                 peekPhase = 1;
-                                stateTimer = (float)(1.8 + rng.NextDouble() * 2.2);
+                                stateTimer = oppositePortalQuickPeek ? (float)(0.35 + rng.NextDouble() * 0.30) : (float)(1.8 + rng.NextDouble() * 2.2);
+                                oppositePortalQuickPeek = false;
                                 if (portalHwnd != IntPtr.Zero && rng.NextDouble() < 0.32)
                                     TrySpeak(CatVoiceKind.Meow, false);
                             }
@@ -4329,10 +4348,33 @@ namespace MinkyDesktopCat
                                 currentRoomHwnd = IntPtr.Zero;
                                 ridingHwnd = IntPtr.Zero;
                                 catX = clipSide == 2 ? wa.Left + 36 : wa.Right - 36;
-                                facing = clipSide == 2 ? 1 : -1;
-                                catY = floorY;
-                                SwitchState(CatState.Walk, 5.0f);
-                                PickWalkTargetOnCurrentSurface();
+                                RequestFacing(clipSide == 2 ? 1 : -1, true);
+                                if (oppositePortalWasHanging)
+                                {
+                                    oppositePortalWasHanging = false;
+                                    parkourPhase = 4;
+                                    parkourHangY = wa.Top + 44f * settings.Scale;
+                                    parkourShimmyDir = (clipSide == 2) ? 1f : -1f;
+                                    parkourTimer = 1.2f;
+                                    parkourInAir = false;
+                                    parkourIsSmallWindow = false;
+                                    isTabEdgeHang = true;
+                                    hangSubPhase = 0;
+                                    hangSwingVel = parkourShimmyDir * 32f;
+                                    SwitchState(CatState.ParkourTraverse, 18f);
+                                }
+                                else if (oppositePortalMidPeekHop)
+                                {
+                                    oppositePortalMidPeekHop = false;
+                                    float hopX = clipSide == 2 ? wa.Left + 110f * settings.Scale : wa.Right - 110f * settings.Scale;
+                                    BeginJumpTo(hopX, wa.Bottom, false, IntPtr.Zero, CatState.Sit, false, 0);
+                                }
+                                else
+                                {
+                                    catY = floorY;
+                                    SwitchState(CatState.Walk, 5.0f);
+                                    PickWalkTargetOnCurrentSurface();
+                                }
                             }
                         }
                     }
@@ -5867,6 +5909,11 @@ namespace MinkyDesktopCat
                     parkourTimer -= dt;
                     if (parkourTimer <= 0f)
                     {
+                        if (!parkourIsSmallWindow && GetCooldown(CatAction.EdgePortal) <= 0f && rng.NextDouble() < 0.22)
+                        {
+                            BeginEnterScreenEdge(parkourSide > 0 ? 1 : 2);
+                            return;
+                        }
                         parkourPhase = 3; // PushToTopEdge
                         float vertGap = catY - parkourHangY;
                         if (vertGap > 240f * s)
@@ -5979,6 +6026,12 @@ namespace MinkyDesktopCat
                     if (Math.Abs(remaining) <= 10f * s)
                     {
                         catX = parkourShimmyTargetX;
+                        if (!parkourIsSmallWindow && GetCooldown(CatAction.EdgePortal) <= 0f &&
+                            (catX <= wa.Left + 52f * s || catX >= wa.Right - 52f * s) && rng.NextDouble() < 0.25)
+                        {
+                            BeginEnterScreenEdge(catX >= wa.Right - 52f * s ? 1 : 2);
+                            return;
+                        }
                         hangSubPhase = 2; // brief hind-leg wind-up before drop
                         parkourPhase = 6; // DropToGround
                         parkourTimer = 0.18f;
@@ -6282,6 +6335,20 @@ namespace MinkyDesktopCat
             ridingHwnd = hwnd;
             ridingRect = rect;
             exitToHomePending = exitHome;
+            if (!exitHome && rng.NextDouble() < 0.45)
+            {
+                oppositePortalPending = true;
+                oppositePortalWindowHwnd = hwnd;
+                oppositePortalExitSide = (side == 1) ? 2 : 1;
+                oppositePortalExitY = Clamp(catY, rect.Top + 60, rect.Bottom - 8);
+                oppositePortalWasHanging = false;
+                oppositePortalMidPeekHop = false;
+            }
+            else
+            {
+                oppositePortalPending = false;
+                oppositePortalWindowHwnd = IntPtr.Zero;
+            }
             clipActive = true;
             clipSide = side; // 1: hide X > clipEdge, 2: hide X < clipEdge
             clipEdge = (side == 1) ? rect.Left : rect.Right;
@@ -6298,17 +6365,119 @@ namespace MinkyDesktopCat
             currentRoomHwnd = IntPtr.Zero;
             ridingHwnd = IntPtr.Zero;
             exitToHomePending = false;
+            oppositePortalPending = true;
+            oppositePortalWindowHwnd = IntPtr.Zero;
+            oppositePortalExitSide = (side == 1) ? 2 : 1;
+            oppositePortalExitY = catY;
+            oppositePortalWasHanging = (state == CatState.ParkourTraverse && (parkourPhase == 4 || parkourPhase == 5));
+            oppositePortalMidPeekHop = false;
             clipActive = true;
             clipSide = side;
             clipEdge = (side == 1) ? wa.Right : wa.Left;
             RequestFacing((side == 1) ? 1 : -1, true);
+            SetCooldown(CatAction.EdgePortal, 55f, 120f);
             SwitchState(CatState.EnterEdge, 2.5f);
+        }
+
+        private void TriggerEdgePortalNow()
+        {
+            if (isPausedFullscreen) return;
+            rooms = NativeMethods.GetRoomWindows(Handle, fx.Handle, settings.Scale, out allVisibleWindows);
+            if (roomHidden) roomHidden = false;
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            float s = settings.Scale;
+            int side = (catX >= (wa.Left + wa.Right) * 0.5f) ? 1 : 2; // 1 = enter Right -> emerge Left, 2 = enter Left -> emerge Right
+            SetCooldown(CatAction.EdgePortal, 55f, 120f);
+            catY = Clamp(catY, wa.Top + 80f * s, wa.Bottom);
+            catX = (side == 1) ? (wa.Right - 14f * s) : (wa.Left + 14f * s);
+            BeginEnterScreenEdge(side);
+        }
+
+        private void BeginOppositeEdgeEmerge()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            float s = settings.Scale;
+            int exitSide = (oppositePortalExitSide == 1 || oppositePortalExitSide == 2) ? oppositePortalExitSide : (rng.Next(2) == 0 ? 1 : 2);
+            IntPtr winHwnd = oppositePortalWindowHwnd;
+            float savedY = oppositePortalExitY;
+            bool wasHang = oppositePortalWasHanging;
+            oppositePortalPending = false;
+            oppositePortalWindowHwnd = IntPtr.Zero;
+            oppositePortalQuickPeek = true;
+            peekPhase = 0;
+
+            if (winHwnd != IntPtr.Zero && NativeMethods.IsWindow(winHwnd) && NativeMethods.IsWindowVisible(winHwnd) && !NativeMethods.IsIconic(winHwnd))
+            {
+                NativeMethods.RECT pr;
+                if (NativeMethods.GetWindowBounds(winHwnd, out pr))
+                {
+                    Rectangle rect = pr.ToRectangle();
+                    portalHwnd = winHwnd;
+                    portalEdgeKind = (exitSide == 2) ? 0 : 1;
+                    currentRoomHwnd = winHwnd;
+                    ridingHwnd = winHwnd;
+                    ridingRect = rect;
+                    clipActive = true;
+                    oppositePortalWasHanging = false;
+                    oppositePortalMidPeekHop = false;
+                    if (exitSide == 2) // emerge from Left edge heading Right
+                    {
+                        clipSide = 2; clipEdge = rect.Left; RequestFacing(1, true);
+                        catX = rect.Left - 24f * s;
+                    }
+                    else // emerge from Right edge heading Left
+                    {
+                        clipSide = 1; clipEdge = rect.Right; RequestFacing(-1, true);
+                        catX = rect.Right + 24f * s;
+                    }
+                    catY = Clamp(savedY, rect.Top + 56f * s, Math.Min(wa.Bottom, rect.Bottom - 8f));
+                    SwitchState(CatState.Peek, 0.9f);
+                    return;
+                }
+            }
+
+            // Screen-edge opposite emerge
+            portalHwnd = IntPtr.Zero;
+            currentRoomHwnd = IntPtr.Zero;
+            ridingHwnd = IntPtr.Zero;
+            clipActive = true;
+            if (exitSide == 2) // emerge from Left edge heading Right
+            {
+                clipSide = 2; clipEdge = wa.Left; RequestFacing(1, true);
+                catX = wa.Left - 24f * s;
+            }
+            else // emerge from Right edge heading Left
+            {
+                clipSide = 1; clipEdge = wa.Right; RequestFacing(-1, true);
+                catX = wa.Right + 24f * s;
+            }
+
+            if (wasHang)
+            {
+                oppositePortalWasHanging = true;
+                oppositePortalMidPeekHop = false;
+                catY = wa.Top + 44f * s;
+            }
+            else if (rng.NextDouble() < 0.30)
+            {
+                oppositePortalWasHanging = false;
+                oppositePortalMidPeekHop = true;
+                catY = wa.Top + wa.Height * (0.38f + (float)rng.NextDouble() * 0.25f);
+            }
+            else
+            {
+                oppositePortalWasHanging = false;
+                oppositePortalMidPeekHop = false;
+                catY = wa.Bottom;
+            }
+            SwitchState(CatState.Peek, 0.9f);
         }
 
         private void EnterHiddenRoom()
         {
             clipActive = false;
-            SwitchState(CatState.Hidden, (float)(1.4 + rng.NextDouble() * 2.2));
+            float wait = oppositePortalPending ? (float)(0.7 + rng.NextDouble() * 1.1) : (float)(1.4 + rng.NextDouble() * 2.2);
+            SwitchState(CatState.Hidden, wait);
         }
 
         private void BeginPeekAtHome()
@@ -6492,6 +6661,8 @@ namespace MinkyDesktopCat
             }
             if (!inWindow && rooms.Count > 0 && GetCooldown(CatAction.VisitWindow) <= 0f && sleepiness < 70f)
                 weights[CatAction.VisitWindow] = 0.65f + curiosity * 0.012f;
+            if (GetCooldown(CatAction.EdgePortal) <= 0f && sleepiness < 72f && energy > 25f)
+                weights[CatAction.EdgePortal] = 0.72f + curiosity * 0.014f;
 
             // Rare Zoomies
             if (GetCooldown(CatAction.Zoomies) <= 0f && energy > 55f && sleepiness < 50f)
@@ -6734,6 +6905,11 @@ namespace MinkyDesktopCat
                     isPerchedOnIcon = false;
                     if (rooms.Count > 0 && TryStartVisitWindow(rooms[rng.Next(rooms.Count)])) break;
                     SwitchState(CatState.Sit, 8f);
+                    break;
+
+                case CatAction.EdgePortal:
+                    SetCooldown(CatAction.EdgePortal, 55f, 120f);
+                    TriggerEdgePortalNow();
                     break;
 
                 case CatAction.Zoomies:
