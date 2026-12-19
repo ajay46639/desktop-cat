@@ -78,15 +78,30 @@ WHAT MINKY DOES
     speech bubble ("Hi!" / crisp vector waving-paw badge), and optionally speaks "Hi!" back
     while pausing recognition to avoid self-triggers (voicewake=1, voicereply=1 in settings.ini).
     Tip: check Windows Microphone Privacy Settings if desktop apps are blocked from the mic.
-    build.bat automatically references Windows' built-in System.Speech.dll.
+    build.bat automatically references Windows' built-in System.Speech.dll and System.Web.Extensions.dll.
+  - Minky AI Voice & Chat (v3-ai branch):
+    * Voice Q&A ("Hey Minky" / Alt+M): records a short WAV via winmm.dll (up to 6s, auto-stops
+      on silence, press Alt+M again to submit early, temp WAV always deleted) with strict mic
+      handoff so recognition never re-triggers itself.
+    * Typed chat (Ctrl+Alt+M / "Ask Minky..."): compact floating warm-cream box with Enter
+      to send, Escape to close, Clear, Keys, and an expandable detail view for longer answers.
+    * Local zero-quota commands: CPU/RAM stats, time/date, nap, zoomies, parkour, steal cursor,
+      hang, portal, yarn, fish/treat, laser, tidy icons, wave/hi, mute/unmute, clear chat.
+    * Free-tier fallback router: Gemini -> Groq -> OpenRouter (direct Gemini audio inlineData
+      or Groq Whisper STT fallback). Model IDs are editable in tray -> "AI Settings...".
+    * settings.ini keys: aienabled, aivoiceinput, aivoiceoutput, gemini_key, gemini_model,
+      groq_key, groq_model, groq_stt_model, openrouter_key, openrouter_model.
+    * Privacy: keys stay strictly local in %APPDATA%\MinkyCat\settings.ini (never committed,
+      never shown in logs/bubbles). Avoid entering passwords or private files on free tiers;
+      check provider dashboards for current free-tier quotas and model names.
   - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
     without running away from normal playful cursor movement.
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
     or drag it by the scruff onto any small window ledge or the taskbar.
 * Extras via right-clicking the cat or the system tray icon:
-  - Call Minky Here / Say Hi (Test Wave & Bubble) / Hang on Active Window Edge / Do Edge Parkour Loop / Edge-to-Edge Portal / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
+  - Call Minky Here / Ask Minky... (Ctrl+Alt+M) / Say Hi (Test Wave & Bubble) / Hang on Active Window Edge / Do Edge Parkour Loop / Edge-to-Edge Portal / Steal My Cursor! / Drop Fish Treat / Toss Yarn Ball / Laser Dot Play / Nap / Zoomies
   - Personality Mood: Natural Cat (Balanced) / Sleepy Loaf / Playful Hunter
-  - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Voice Wake ("Hey Minky"), Agent Voice Reply ("Hi!"), Show CPU/RAM Tag on Hover,
+  - Toggles: Mischief Mode, Elusive Mode, Allow Cursor Grabbing, Meow Voice (Natural), Voice Wake ("Hey Minky"), Agent Voice Reply ("Hi!"), AI Settings..., Show CPU/RAM Tag on Hover,
     Pause in Fullscreen Apps, Start with Windows, Cat Size (75% / 100% / 130%),
     Tidy Up Nudged Icons, Debug / Behavior Info, Exit.
 

@@ -69,6 +69,12 @@ cd desktop-cat
 - **Playful cursor grab-and-run:** Occasionally stalks, runs up, leaps over any desktop area or open window, carries your cursor in its paws for `3–5s` (even descending from high windows to sprint across the taskbar), then brakes smoothly and drops it cleanly. Press `Escape`, click a mouse button, or pull your cursor away hard (`>120px`) to release immediately (`grabcursor=1` in `settings.ini`; zero `ClipCursor`). Note: Windows UIPI blocks moving the cursor over elevated **(Administrator)** windows unless Minky is also run as Administrator; normal apps and the desktop work directly.
 - **Hover CPU & RAM tag:** Hovering briefly over Minky displays a compact `CPU xx%  RAM xx%` pill tag above its head (lightweight Win32 `GetSystemTimes` + `GlobalMemoryStatusEx`, zero `PerformanceCounter` overhead).
 - **Offline voice wake & agent speech bubble (Phase 1):** 100% local using Windows' built-in `System.Speech` (zero API keys, no cloud calls). Say `"Minky"`, `"Hey Minky"`, `"Hi Minky"`, or `"Hello Minky"` (or press **`Alt+M`**) and Minky turns, waves its front paw (`WaveHi`), pops up a warm-cream speech bubble (`"Hi!"` / crisp vector waving-paw badge), and optionally speaks `"Hi!"` back (automatically pausing the mic while speaking so it never loops). Check **Windows Privacy & Security → Microphone** if desktop apps are blocked from the mic.
+- **Minky AI Voice & Chat (`v3-ai` branch):**
+  - **Two input modes:** Say **`"Hey Minky"`** / press **`Alt+M`** to capture a short spoken question via `winmm.dll` (up to `6s`, auto-stops on silence, press `Alt+M` again to submit early, temp WAV always deleted), **or** press **`Ctrl+Alt+M`** / tray **`Ask Minky…`** to open a compact floating typed chat box (with expandable longer-answer view for detailed questions).
+  - **Zero-quota local commands:** Instant offline handling for CPU/RAM stats, time/date, `nap`, `zoomies`, `parkour`, `steal cursor`, `hang`, `portal`, `yarn`, `fish`/`treat`, `laser`, `tidy icons`, `wave`/`hi`, `mute`/`unmute`, and `clear chat`.
+  - **Free-tier fallback AI router:** Automatically routes general questions **Gemini → Groq → OpenRouter** (skipping blank keys, retrying on HTTP `429`/5xx/timeouts, and sending voice clips directly to Gemini audio or falling back to Groq Whisper STT). Editable model IDs live in tray → **`AI Settings…`**.
+  - **Rolling short memory & cat actions:** Keeps up to 6 turns in RAM only (cleared on exit or `"clear chat"`), replies in a wrapped warm-cream speech bubble + optional spoken TTS, and triggers cat actions straight from AI replies.
+  - **Privacy & security note:** Keys are saved locally in `%APPDATA%\MinkyCat\settings.ini` (`aienabled`, `aivoiceinput`, `aivoiceoutput`, `gemini_key`, `gemini_model`, `groq_key`, `groq_model`, `groq_stt_model`, `openrouter_key`, `openrouter_model`) — never committed to GitHub and never printed in logs or error bubbles. Free-tier APIs may log prompts, so avoid entering passwords or private files; check provider dashboards for current free-tier quotas and model IDs.
 - **Petting & dragging:** Hover slowly or left-click to pet for slow blinks, hearts, and purrs; drag by the scruff onto any small window ledge or the taskbar.
 - **Elusive Mode (ON by default):** Dodges direct fast grab lunges or repeated grab clicks without fleeing from playful cursor movement.
 - **Safe & undoable mischief:**
@@ -83,6 +89,7 @@ cd desktop-cat
 | Action / Setting | Description |
 | --- | --- |
 | **Call Minky Here** | Drops Minky right above your cursor |
+| **Ask Minky…** | Opens the floating typed chat box (`Ctrl+Alt+M`) with expandable detail view |
 | **Say Hi (Test Wave & Bubble)** | Triggers the `WaveHi` paw-wave animation, speech bubble preview, and optional `"Hi!"` voice reply |
 | **Hang on Active Window Edge** | Hangs Minky by its front paws from the active/nearest window top lip or browser tab bar |
 | **Do Edge Parkour Loop** | Runs the full runway → wall-kick brace → top/tab hang → sideways shimmy → drop sequence |
@@ -99,6 +106,7 @@ cd desktop-cat
 | **Meow Voice (Natural)** | In-memory 22050 Hz formant-synthesized cat voices (ON by default, infrequent) |
 | **Voice Wake ("Hey Minky")** | Toggle offline wake-word listener (`voicewake=1` in `%APPDATA%\MinkyCat\settings.ini`) |
 | **Agent Voice Reply ("Hi!")** | Toggle local TTS `"Hi!"` reply (`voicereply=1` in `%APPDATA%\MinkyCat\settings.ini`) |
+| **AI Settings…** | Configure masked Gemini / Groq / OpenRouter keys, model IDs, and AI voice/reply toggles |
 | **Show CPU/RAM Tag on Hover** | Toggle compact `CPU xx%  RAM xx%` hover pill tag (ON by default) |
 | **Pause in Fullscreen Apps** | Automatically hides & pauses during games or fullscreen video |
 | **Start with Windows** | Toggle `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` |
@@ -119,5 +127,5 @@ cd desktop-cat
 ## 🛠️ Tech Stack
 
 - **Language:** Strict C# 5 (`DesktopCat.cs`, single file)
-- **Compiler:** Built-in Windows `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (automatically references built-in `System.Speech.dll`)
+- **Compiler:** Built-in Windows `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (automatically references built-in `System.Speech.dll` and `System.Web.Extensions.dll`)
 - **Rendering:** Win32 `UpdateLayeredWindow` per-pixel alpha, `WS_EX_NOACTIVATE`, Per-Monitor V2 DPI awareness, Z-order `Region` occlusion clipping, and a dirty-rect FX overlay
