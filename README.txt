@@ -2,13 +2,18 @@ MINKY - Lightweight Custom Windows Desktop Cat (.exe)
 ======================================================
 
 Zero installs, zero Python/Node/Electron bloat. Compiles natively on Windows 10/11
-using the built-in .NET Framework 4.x C# compiler into a tiny ~112 KB DesktopCat.exe.
+using the built-in .NET Framework 4.x C# compiler into a tiny ~148 KB DesktopCat.exe.
 
 DOWNLOADS
 ---------
-* v1.0.0 (Stable): https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0
-  Future v2 updates are developed on the v2 branch, and both versions will remain
-  downloadable on the Releases page once v2 ships.
+* v2.0.0 (Latest):          https://github.com/ajay46639/desktop-cat/releases/tag/v2.0.0
+* v1.0.0 (Stable fallback): https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0
+
+  - Exit any running previous version from the system tray before launching another
+    version (both share the same single-instance mutex).
+  - GitHub Releases automatically attaches Source code (zip) and Source code (tar.gz)
+    for each tag.
+  - Full AI chat and cloud voice responses are planned for a future version after v2.0.0.
 
 QUICK START
 -----------

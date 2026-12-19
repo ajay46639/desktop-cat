@@ -2,7 +2,7 @@
 
 A lightweight, zero-dependency **orange tabby desktop companion** written in pure C# (Win32 + GDI+) that lives on your Windows 10/11 desktop, treats open windows as real rooms, chases your cursor, hops across desktop icons, and naps along your taskbar.
 
-> **Zero bloat:** No Python, no Node.js, no Electron, no external DLLs. Compiles natively in ~2 seconds using Windows' built-in `.NET Framework 4.x` compiler into a tiny **~112 KB** standalone `DesktopCat.exe`.
+> **Zero bloat:** No Python, no Node.js, no Electron, no external DLLs. Compiles natively in ~2 seconds using Windows' built-in `.NET Framework 4.x` compiler into a tiny **~148 KB** standalone `DesktopCat.exe`.
 
 ---
 
@@ -10,9 +10,12 @@ A lightweight, zero-dependency **orange tabby desktop companion** written in pur
 
 | Version | Status | Download |
 | :--- | :--- | :--- |
-| **v1.0.0** | Stable | [Download v1.0.0](https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0) |
+| **v2.0.0** | Latest | [Download v2.0.0](https://github.com/ajay46639/desktop-cat/releases/tag/v2.0.0) |
+| **v1.0.0** | Stable fallback | [Download v1.0.0](https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0) |
 
-> Future v2 updates are developed on the `v2` branch, and both versions will remain downloadable on the Releases page once v2 ships.
+> - Exit any running previous version from the system tray before launching another version (both share the same single-instance mutex).
+> - GitHub Releases automatically attaches `Source code (zip)` and `Source code (tar.gz)` for each tag.
+> - Full AI chat and cloud voice responses are planned for a future version after `v2.0.0`.
 
 ---
 
