@@ -235,7 +235,7 @@ namespace MinkyDesktopCat
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetCursorPos(int X, int Y);
 
         [DllImport("user32.dll")]
@@ -2147,6 +2147,12 @@ namespace MinkyDesktopCat
         private bool grabHasCarried = false;
         private Point lastSetCursorPos = Point.Empty;
         private bool hasLastSetCursorPos = false;
+        private int grabCarryTicks = 0;
+        private int grabSetFailCount = 0;
+        private float grabStartGraceTimer = 0f;
+        private bool grabButtonsWereReleased = false;
+        private bool grabPrevBtnDown = false;
+        private string grabStatusNote = "";
         private float pounceTimer = 0f;
         private Point pounceTargetSpot = Point.Empty;
         private float pounceBackTargetX = 0f;
@@ -2677,6 +2683,7 @@ namespace MinkyDesktopCat
             }
             if (e.Button == MouseButtons.Left)
             {
+                if (state == CatState.GrabCursorRun) return;
                 grabAttemptCount++;
                 grabAttemptResetTimer = 4.0f;
 
@@ -3059,9 +3066,9 @@ namespace MinkyDesktopCat
                 cdy = cp.Y - prevCursor.Y;
                 cursorSpeed = (float)Math.Sqrt(cdx * cdx + cdy * cdy) / dt;
             }
-            if (state == CatState.GrabCursorRun && grabPhase == 3 && hasLastSetCursorPos)
+            if (state == CatState.GrabCursorRun)
             {
-                // Ignore synthetic cursor spikes generated while Minky is carrying the cursor
+                // Ignore synthetic cursor spikes generated while Minky is chasing/carrying the cursor
                 cursorSpeed = 0f;
             }
             prevCursor = new Point(cp.X, cp.Y);
@@ -3395,9 +3402,10 @@ namespace MinkyDesktopCat
             {
                 string roomLabel = (currentRoomHwnd == IntPtr.Zero) ? "Desktop Home" : ("Room 0x" + currentRoomHwnd.ToString("X"));
                 fx.DebugVisible = true;
+                string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : "";
                 fx.DebugText = string.Format(
-                    "{0} | State: {1} | Last: {2}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
-                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive);
+                    "{0} | State: {1} | Last: {2}{8}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote);
             }
             else
             {
@@ -4419,19 +4427,23 @@ namespace MinkyDesktopCat
                         float s = settings.Scale;
                         float surfMinX = (currentRoomHwnd != IntPtr.Zero) ? (ridingRect.Left + 24f * s) : (wa.Left + 24f * s);
                         float surfMaxX = (currentRoomHwnd != IntPtr.Zero) ? (ridingRect.Right - 24f * s) : (wa.Right - 24f * s);
-                        float surfFloorY = GetCurrentSurfaceFloorY();
 
-                        // Instant safety escapes: Escape key or mouse click
+                        // Instant safety escapes: Escape key or fresh mouse button press (rising edge after tray-click grace)
                         bool escDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_ESCAPE) & 0x8000) != 0;
                         bool btnDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
                                        (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0;
+                        if (grabStartGraceTimer > 0f) grabStartGraceTimer -= dt;
+                        if (!btnDown) grabButtonsWereReleased = true;
+                        bool freshBtnPress = btnDown && !grabPrevBtnDown && grabButtonsWereReleased && grabStartGraceTimer <= 0f;
+                        grabPrevBtnDown = btnDown;
+
                         if (escDown)
                         {
                             fx.AddParticle(ParticleKind.Exclaim, catX, catY - 58f * s, 0, -26, 0.85f, 13, Color.FromArgb(255, 198, 42));
                             ReleaseCursorGrab(false);
                             break;
                         }
-                        if (btnDown && grabPhase == 3)
+                        if (freshBtnPress && grabPhase == 3)
                         {
                             ReleaseCursorGrab(false);
                             break;
@@ -4482,30 +4494,33 @@ namespace MinkyDesktopCat
                             {
                                 int towardDir = (dx >= 0f) ? 1 : -1;
                                 RequestFacing(towardDir, false);
-                                spd = 240f * s * Math.Max(0.15f, Math.Abs(visualFacing));
+                                spd = 250f * s * Math.Max(0.15f, Math.Abs(visualFacing));
                                 vx = towardDir * spd;
                                 catX = Clamp(catX + vx * dt, surfMinX, surfMaxX);
                                 walkDist += Math.Abs(vx) * dt * 1.4f;
                             }
 
                             grabTimer -= dt;
-                            if (grabTimer <= 0f || (Math.Abs(grabTargetX - catX) <= 68f * s && Math.Abs(grabTargetX - catX) >= 36f * s))
+                            if (grabTimer <= 0f || (Math.Abs(grabTargetX - catX) <= 72f * s && Math.Abs(grabTargetX - catX) >= 34f * s))
                             {
-                                // Launch Phase 2 parabolic leap straight to live cursor position!
+                                // Launch Phase 2 parabolic leap aiming head/front paws at cursor position!
                                 grabPhase = 2;
                                 grabStartX = catX;
                                 grabStartY = catY;
+                                float aimDir = (grabTargetX >= grabStartX) ? 1f : -1f;
+                                float landFootX = grabTargetX - aimDir * 14f * s;
+                                float landFootY = grabTargetY + 26f * s;
                                 float G = 1280f * s;
-                                float jdx = grabTargetX - grabStartX;
-                                float apexClear = Math.Max(38f * s, Math.Min(90f * s, Math.Abs(jdx) * 0.16f));
-                                float apexY = Math.Min(grabStartY, grabTargetY + 18f * s) - apexClear;
+                                float jdx = landFootX - grabStartX;
+                                float apexClear = Math.Max(38f * s, Math.Min(92f * s, Math.Abs(jdx) * 0.16f));
+                                float apexY = Math.Min(grabStartY, landFootY) - apexClear;
                                 float tUp = (float)Math.Sqrt(2.0 * Math.Max(4f, grabStartY - apexY) / G);
-                                float tDown = (float)Math.Sqrt(2.0 * Math.Max(4f, (grabTargetY + 18f * s) - apexY) / G);
-                                grabLeapDur = Math.Max(0.24f, Math.Min(0.85f, tUp + tDown));
+                                float tDown = (float)Math.Sqrt(2.0 * Math.Max(4f, landFootY - apexY) / G);
+                                grabLeapDur = Math.Max(0.24f, Math.Min(0.82f, tUp + tDown));
                                 vx = jdx / grabLeapDur;
                                 vy = -G * tUp;
                                 grabLeapT = 0f;
-                                RequestFacing(jdx >= 0f ? 1 : -1, true);
+                                RequestFacing(aimDir >= 0f ? 1 : -1, true);
                                 currentRoomHwnd = IntPtr.Zero;
                                 ridingHwnd = IntPtr.Zero;
                                 clipActive = false;
@@ -4520,12 +4535,22 @@ namespace MinkyDesktopCat
                             catY += vy * dt;
                             vy += G * dt;
                             grabLeapT += dt / Math.Max(0.18f, grabLeapDur);
-                            if (grabLeapT >= 1f)
+
+                            // Check generous catch radius around Minky's head/front paws
+                            float pawX = catX + visualFacing * 14f * s;
+                            float pawY = catY - 26f * s;
+                            float liveDist = Dist(cp.X, cp.Y, pawX, pawY);
+                            if (grabLeapT >= 1f || (grabLeapT >= 0.65f && liveDist <= 56f * s))
                             {
-                                catX = grabTargetX;
-                                catY = grabTargetY + 18f * s;
-                                float missDist = Dist(cp.X, cp.Y, catX, catY - 20f * s);
-                                if (missDist > 68f * s)
+                                if (grabLeapT >= 1f)
+                                {
+                                    catX = grabTargetX - visualFacing * 14f * s;
+                                    catY = grabTargetY + 26f * s;
+                                    pawX = catX + visualFacing * 14f * s;
+                                    pawY = catY - 26f * s;
+                                    liveDist = Dist(cp.X, cp.Y, pawX, pawY);
+                                }
+                                if (liveDist > 76f * s)
                                 {
                                     // Cursor escaped mid-leap!
                                     fx.AddParticle(ParticleKind.Question, catX, catY - 56f * s, 0, -24, 1.0f, 12, Color.FromArgb(255, 205, 80));
@@ -4542,29 +4567,51 @@ namespace MinkyDesktopCat
                                 grabHasCarried = true;
                                 grabCarryRemaining = (float)(3.0 + rng.NextDouble() * 2.0);
                                 grabReversalsLeft = rng.Next(1, 3);
-                                grabRunSpeed = (float)(240.0 + rng.NextDouble() * 45.0);
-                                hasLastSetCursorPos = false;
+                                grabRunSpeed = (float)(250.0 + rng.NextDouble() * 50.0);
+                                grabCarryTicks = 0;
+                                grabSetFailCount = 0;
+                                grabStatusNote = "";
                                 vy = 0f;
                                 vx = facing * grabRunSpeed * s;
                                 squashX = 1.24f; squashY = 0.78f;
-                                fx.AddParticle(ParticleKind.Exclaim, catX, catY - 56f * s, rng.Next(-12, 13), -28, 0.75f, 12, Color.FromArgb(255, 200, 50));
+                                fx.AddParticle(ParticleKind.Exclaim, catX + facing * 12f * s, catY - 56f * s, rng.Next(-12, 13), -28, 0.75f, 12, Color.FromArgb(255, 200, 50));
                                 TrySpeak(rng.Next(2) == 0 ? CatVoiceKind.Trill : CatVoiceKind.Squeak, true);
+
+                                int initX = (int)Math.Round(Clamp(catX + visualFacing * 20f * s, wa.Left + 18, wa.Right - 18));
+                                int initY = (int)Math.Round(Clamp(catY - 26f * s, wa.Top + 18, wa.Bottom - 18));
+                                bool okInit = NativeMethods.SetCursorPos(initX, initY);
+                                lastSetCursorPos = new Point(initX, initY);
+                                hasLastSetCursorPos = true;
+                                if (!okInit) grabSetFailCount++;
                             }
                         }
                         else if (grabPhase == 3)
                         {
-                            // Pull-away safety escape (>110px away from lastSetCursorPos in a single tick)
-                            if (hasLastSetCursorPos && Dist(cp.X, cp.Y, lastSetCursorPos.X, lastSetCursorPos.Y) > 110f)
+                            // Pull-away safety escape (>120px away from lastSetCursorPos AFTER >= 2 carry ticks!)
+                            if (hasLastSetCursorPos && grabCarryTicks >= 2)
                             {
-                                fx.AddParticle(ParticleKind.Question, catX, catY - 56f * s, 0, -26, 0.9f, 12, Color.FromArgb(255, 205, 80));
-                                ReleaseCursorGrab(true);
-                                break;
+                                float drift = Dist(cp.X, cp.Y, lastSetCursorPos.X, lastSetCursorPos.Y);
+                                if (drift > 120f)
+                                {
+                                    // If SetCursorPos failed previously or cursor stayed stuck without moving, suspect UIPI/Admin window
+                                    if (grabSetFailCount >= 2)
+                                    {
+                                        grabStatusNote = "Cursor grab blocked (Admin/UIPI window?)";
+                                        ReleaseCursorGrab(false);
+                                    }
+                                    else
+                                    {
+                                        fx.AddParticle(ParticleKind.Question, catX, catY - 56f * s, 0, -26, 0.9f, 12, Color.FromArgb(255, 205, 80));
+                                        ReleaseCursorGrab(true);
+                                    }
+                                    break;
+                                }
                             }
 
                             grabCarryRemaining -= dt;
                             if (catY < wa.Bottom - 2f)
                             {
-                                // Check if landing on a small window ledge on the way down
+                                // Carry cursor smoothly down under gravity onto taskbar or a small window ledge
                                 vy += 980f * dt;
                                 float nextY = catY + vy * dt;
                                 WindowRoom ledge = (vy > 0f) ? FindWindowLedgeBelow(catX, nextY) : null;
@@ -4616,12 +4663,35 @@ namespace MinkyDesktopCat
                                 }
                             }
 
-                            // Hold cursor right at mouth/front paws (no ClipCursor)
+                            // Hold cursor right at mouth/front paws (no ClipCursor) + track UIPI failures
                             int carryX = (int)Math.Round(Clamp(catX + visualFacing * 20f * s, wa.Left + 18, wa.Right - 18));
                             int carryY = (int)Math.Round(Clamp(catY - 26f * s, wa.Top + 18, wa.Bottom - 18));
-                            NativeMethods.SetCursorPos(carryX, carryY);
+                            bool setOk = NativeMethods.SetCursorPos(carryX, carryY);
+                            NativeMethods.POINT verifyCp;
+                            bool stuckFar = false;
+                            if (NativeMethods.GetCursorPos(out verifyCp))
+                            {
+                                if (Dist(verifyCp.X, verifyCp.Y, carryX, carryY) > 100f)
+                                    stuckFar = true;
+                            }
+                            if (!setOk || stuckFar)
+                            {
+                                grabSetFailCount++;
+                                if (grabSetFailCount >= 3)
+                                {
+                                    grabStatusNote = "Cursor grab blocked (Admin/UIPI window?)";
+                                    fx.AddParticle(ParticleKind.Question, catX, catY - 56f * s, 0, -24, 1.0f, 12, Color.FromArgb(255, 205, 80));
+                                    ReleaseCursorGrab(false);
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                grabSetFailCount = 0;
+                            }
                             lastSetCursorPos = new Point(carryX, carryY);
                             hasLastSetCursorPos = true;
+                            grabCarryTicks++;
 
                             if (grabCarryRemaining <= 0f)
                             {
@@ -4630,6 +4700,8 @@ namespace MinkyDesktopCat
                                 grabTimer = 0.60f;
                                 hasLastSetCursorPos = false;
                                 grabHasCarried = false;
+                                grabCarryTicks = 0;
+                                grabSetFailCount = 0;
                                 SetCooldown(CatAction.GrabCursor, 55f, 120f);
                                 fx.AddParticle(ParticleKind.Heart, catX + facing * 10f * s, catY - 56f * s, rng.Next(-10, 11), -28, 1.0f, 9f, Color.FromArgb(255, 110, 140));
                                 TrySpeak(rng.Next(2) == 0 ? CatVoiceKind.Purr : CatVoiceKind.Trill, false);
@@ -5157,6 +5229,13 @@ namespace MinkyDesktopCat
             grabTargetY = cp.Y;
             grabHasCarried = false;
             hasLastSetCursorPos = false;
+            grabCarryTicks = 0;
+            grabSetFailCount = 0;
+            grabStartGraceTimer = isManual ? 0.45f : 0.0f;
+            grabButtonsWereReleased = !isManual;
+            grabPrevBtnDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0 ||
+                              (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0;
+            grabStatusNote = "";
             SetCooldown(CatAction.GrabCursor, 55f, 120f);
             RequestFacing(cp.X >= catX ? 1 : -1, false);
             TrySpeak(CatVoiceKind.Trill, false);
@@ -5184,6 +5263,8 @@ namespace MinkyDesktopCat
             bool wasHolding = (state == CatState.GrabCursorRun && grabHasCarried);
             hasLastSetCursorPos = false;
             grabHasCarried = false;
+            grabCarryTicks = 0;
+            grabSetFailCount = 0;
             if (state != CatState.GrabCursorRun) return;
             SetCooldown(CatAction.GrabCursor, 55f, 120f);
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
