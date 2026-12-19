@@ -9,6 +9,7 @@ using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
 using System.Speech.Synthesis;
@@ -1469,6 +1470,7 @@ namespace MinkyDesktopCat
         public string Reply = "";
         public string Detail = "";
         public string Heard = "";
+        public string Lang = "";
         public string Action = "none";
         public string Source = "";
         public bool Ok = true;
@@ -1706,19 +1708,20 @@ namespace MinkyDesktopCat
             StringBuilder sb = new StringBuilder();
             sb.Append("You are Minky, a witty orange desktop cat living on the user's Windows PC. ");
             sb.Append("Reply in ONE short, natural spoken sentence (under 20 words), plain text only, no markdown or emojis. ");
+            sb.Append("If the user speaks or writes Hindi, reply in Devanagari Hindi with \"lang\":\"hi-IN\"; otherwise use \"lang\":\"en-IN\". ");
             if (isAudio)
             {
                 sb.Append("Transcribe what the user asked into \"heard\". ");
-                sb.Append("Respond as JSON: {\"heard\":\"...\",\"reply\":\"...\",\"action\":\"none\"} ");
+                sb.Append("Respond as JSON: {\"heard\":\"...\",\"reply\":\"...\",\"lang\":\"en-IN\",\"action\":\"none\"} ");
             }
             else if (wantLongText)
             {
                 sb.Append("Include a concise plain-text \"detail\" field (up to 4-6 short sentences, no markdown) alongside the short 1-sentence \"reply\". ");
-                sb.Append("Respond as JSON: {\"reply\":\"...\",\"detail\":\"...\",\"action\":\"none\"} ");
+                sb.Append("Respond as JSON: {\"reply\":\"...\",\"detail\":\"...\",\"lang\":\"en-IN\",\"action\":\"none\"} ");
             }
             else
             {
-                sb.Append("Respond as JSON: {\"reply\":\"...\",\"action\":\"none\"} ");
+                sb.Append("Respond as JSON: {\"reply\":\"...\",\"lang\":\"en-IN\",\"action\":\"none\"} ");
             }
             sb.Append("where action may be none, wave, nap, zoomies, parkour, steal_cursor, hang, tidy_icons, stats, yarn, fish, or laser.");
             return sb.ToString();
@@ -1769,12 +1772,14 @@ namespace MinkyDesktopCat
                     string reply = GetDictString(dict, "reply");
                     string detail = GetDictString(dict, "detail");
                     string heard = GetDictString(dict, "heard");
+                    string lang = GetDictString(dict, "lang");
                     string act = GetDictString(dict, "action");
                     if (!string.IsNullOrEmpty(reply))
                     {
                         res.Reply = CleanPlainText(reply);
                         res.Detail = string.IsNullOrEmpty(detail) ? "" : detail.Replace("*", "").Replace("`", "").Replace("#", "").Trim();
                         res.Heard = CleanPlainText(heard);
+                        res.Lang = string.IsNullOrEmpty(lang) ? "" : lang.Trim();
                         if (!string.IsNullOrEmpty(act) && ValidActions.Contains(act.Trim()))
                             res.Action = act.Trim().ToLowerInvariant();
                         else
@@ -2687,6 +2692,299 @@ namespace MinkyDesktopCat
         }
     }
 
+    internal class OneCoreVoiceHelper : IDisposable
+    {
+        private const string OneCoreVoicesKey = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices";
+        private const int SVSFlagsAsync = 1;
+        private const int SVSFPurgeBeforeSpeak = 2;
+        private const int SVSFIsNotXML = 16;
+
+        private readonly object sync = new object();
+        private object spVoice;
+        private object enInToken;
+        private object hiInToken;
+        private int isSpeakingFlag = 0;
+        private volatile bool cancelRequested = false;
+
+        public string ActiveEnVoiceName { get; private set; }
+        public string ActiveHiVoiceName { get; private set; }
+        public int Rate = -1;     // SAPI range: -10 (slow) to +10 (fast); -1 or 0 keeps pronunciation clear
+        public int Volume = 85;   // 0 to 100
+
+        public bool IsAvailable
+        {
+            get { return spVoice != null && (enInToken != null || hiInToken != null); }
+        }
+
+        public OneCoreVoiceHelper(string preferEnName, string preferHiName)
+        {
+            ActiveEnVoiceName = "";
+            ActiveHiVoiceName = "";
+            Initialize(preferEnName, preferHiName);
+        }
+
+        private void Initialize(string preferEnName, string preferHiName)
+        {
+            object cat = null;
+            object tokens = null;
+            try
+            {
+                Type voiceType = Type.GetTypeFromProgID("SAPI.SpVoice");
+                Type catType = Type.GetTypeFromProgID("SAPI.SpObjectTokenCategory");
+                if (voiceType == null || catType == null) return;
+
+                cat = Activator.CreateInstance(catType);
+                catType.InvokeMember(
+                    "SetId",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    cat,
+                    new object[] { OneCoreVoicesKey, false });
+
+                tokens = catType.InvokeMember(
+                    "EnumerateTokens",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    cat,
+                    new object[] { "", "" });
+
+                int count = Convert.ToInt32(
+                    tokens.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, tokens, null));
+
+                for (int i = 0; i < count; i++)
+                {
+                    object token = null;
+                    bool kept = false;
+                    try
+                    {
+                        token = tokens.GetType().InvokeMember(
+                            "Item",
+                            BindingFlags.InvokeMethod,
+                            null,
+                            tokens,
+                            new object[] { i });
+
+                        string name = GetTokenAttr(token, "Name");
+                        string lang = GetTokenAttr(token, "Language");
+
+                        bool isEnIn =
+                            lang.IndexOf("4009", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            name.IndexOf("Heera", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            name.IndexOf("Ravi", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        bool isHiIn =
+                            lang.IndexOf("439", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            name.IndexOf("Kalpana", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            name.IndexOf("Hemant", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        if (isEnIn)
+                        {
+                            bool preferred = !string.IsNullOrEmpty(preferEnName) &&
+                                             name.IndexOf(preferEnName, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (enInToken == null || preferred)
+                            {
+                                ReleaseCom(enInToken);
+                                enInToken = token;
+                                ActiveEnVoiceName = name;
+                                kept = true;
+                            }
+                        }
+                        else if (isHiIn)
+                        {
+                            bool preferred = !string.IsNullOrEmpty(preferHiName) &&
+                                             name.IndexOf(preferHiName, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (hiInToken == null || preferred)
+                            {
+                                ReleaseCom(hiInToken);
+                                hiInToken = token;
+                                ActiveHiVoiceName = name;
+                                kept = true;
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (!kept) ReleaseCom(token);
+                    }
+                }
+
+                if (enInToken != null || hiInToken != null)
+                {
+                    spVoice = Activator.CreateInstance(voiceType);
+                }
+            }
+            catch
+            {
+                Dispose();
+            }
+            finally
+            {
+                ReleaseCom(tokens);
+                ReleaseCom(cat);
+            }
+        }
+
+        public bool SpeakAsync(string text, string langHint, Action onFinished)
+        {
+            if (!IsAvailable || string.IsNullOrEmpty(text)) return false;
+
+            bool wantHindi =
+                (!string.IsNullOrEmpty(langHint) && langHint.StartsWith("hi", StringComparison.OrdinalIgnoreCase)) ||
+                ContainsDevanagari(text);
+
+            // Don't pronounce English text with a Hindi voice when en-IN isn't installed yet;
+            // let caller fall back cleanly to SpeechSynthesizer for English.
+            object chosen = wantHindi ? hiInToken : enInToken;
+            if (chosen == null) return false;
+
+            if (Interlocked.CompareExchange(ref isSpeakingFlag, 1, 0) != 0)
+            {
+                Stop();
+                Thread.Sleep(60);
+            }
+
+            cancelRequested = false;
+            try
+            {
+                lock (sync)
+                {
+                    if (spVoice == null)
+                    {
+                        Interlocked.Exchange(ref isSpeakingFlag, 0);
+                        return false;
+                    }
+                    Type vt = spVoice.GetType();
+                    vt.InvokeMember("Voice", BindingFlags.SetProperty | BindingFlags.PutRefDispProperty, null, spVoice, new object[] { chosen });
+                    vt.InvokeMember("Rate", BindingFlags.SetProperty, null, spVoice, new object[] { Rate });
+                    vt.InvokeMember("Volume", BindingFlags.SetProperty, null, spVoice, new object[] { Volume });
+                    vt.InvokeMember("Speak", BindingFlags.InvokeMethod, null, spVoice,
+                        new object[] { text, SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsNotXML });
+                }
+
+                ThreadPool.QueueUserWorkItem(delegate(object state)
+                {
+                    try
+                    {
+                        DateTime startUtc = DateTime.UtcNow;
+                        Thread.Sleep(120);
+                        while (!cancelRequested && (DateTime.UtcNow - startUtc).TotalMilliseconds < 15000)
+                        {
+                            int runState = 1;
+                            object status = null;
+                            try
+                            {
+                                lock (sync)
+                                {
+                                    if (spVoice == null) break;
+                                    status = spVoice.GetType().InvokeMember(
+                                        "Status", BindingFlags.GetProperty, null, spVoice, null);
+                                }
+                                if (status != null)
+                                {
+                                    runState = Convert.ToInt32(
+                                        status.GetType().InvokeMember(
+                                            "RunningState", BindingFlags.GetProperty, null, status, null));
+                                }
+                            }
+                            catch
+                            {
+                                break;
+                            }
+                            finally
+                            {
+                                ReleaseCom(status);
+                            }
+
+                            if (runState == 1) break; // SRSEDone
+                            Thread.Sleep(80);
+                        }
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref isSpeakingFlag, 0);
+                        if (onFinished != null) onFinished();
+                    }
+                });
+
+                return true;
+            }
+            catch
+            {
+                Interlocked.Exchange(ref isSpeakingFlag, 0);
+                return false;
+            }
+        }
+
+        public void Stop()
+        {
+            cancelRequested = true;
+            try
+            {
+                lock (sync)
+                {
+                    if (spVoice != null)
+                    {
+                        spVoice.GetType().InvokeMember(
+                            "Speak",
+                            BindingFlags.InvokeMethod,
+                            null,
+                            spVoice,
+                            new object[] { "", SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsNotXML });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static bool ContainsDevanagari(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= '\u0900' && c <= '\u097F') return true;
+            }
+            return false;
+        }
+
+        private static string GetTokenAttr(object token, string attrName)
+        {
+            if (token == null) return "";
+            try
+            {
+                object val = token.GetType().InvokeMember(
+                    "GetAttribute", BindingFlags.InvokeMethod, null, token, new object[] { attrName });
+                return val != null ? val.ToString() : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            if (obj == null) return;
+            try
+            {
+                if (Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            lock (sync)
+            {
+                ReleaseCom(enInToken); enInToken = null;
+                ReleaseCom(hiInToken); hiInToken = null;
+                ReleaseCom(spVoice); spVoice = null;
+            }
+        }
+    }
+
     internal class VoiceWakeHelper : IDisposable
     {
         private readonly Control marshalControl;
@@ -3559,7 +3857,8 @@ namespace MinkyDesktopCat
             int gap = (hasText && hasIcon) ? (int)Math.Round(6f * dpiScale) : 0;
             int tailH = (int)Math.Round(7f * dpiScale);
 
-            using (Font bf = new Font("Segoe UI", 9.5f * dpiScale, FontStyle.Regular))
+            string bubbleFontName = OneCoreVoiceHelper.ContainsDevanagari(AgentBubbleText) ? "Nirmala UI" : "Segoe UI";
+            using (Font bf = new Font(bubbleFontName, 9.5f * dpiScale, FontStyle.Regular))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Near;
@@ -3853,6 +4152,7 @@ namespace MinkyDesktopCat
         private readonly DesktopIconHelper iconHelper = new DesktopIconHelper();
         private readonly SystemStatsHelper statsHelper = new SystemStatsHelper();
         private VoiceWakeHelper voiceWake;
+        private readonly OneCoreVoiceHelper oneCoreVoice = new OneCoreVoiceHelper("Heera", "Kalpana");
         private SpeechSynthesizer speechSynth;
         private bool isTtsSpeaking = false;
         private float ttsResumeDelay = 0f;
@@ -4645,6 +4945,7 @@ namespace MinkyDesktopCat
 
         private void StopOngoingTts()
         {
+            try { oneCoreVoice.Stop(); } catch { }
             if (speechSynth != null)
             {
                 try { speechSynth.SpeakAsyncCancelAll(); } catch { }
@@ -4740,7 +5041,7 @@ namespace MinkyDesktopCat
             ExecuteAiAction(res.Action);
 
             if (settings.AiSpeakReplies && res.Ok)
-                SpeakAgentReply(reply, true);
+                SpeakAgentReply(reply, true, res.Lang);
             else if (res.Ok)
                 TrySpeak(CatVoiceKind.Trill, true);
         }
@@ -4851,20 +5152,47 @@ namespace MinkyDesktopCat
             }
         }
 
-        private void SpeakAgentReply(string text, bool isAiReply)
+        private void SpeakAgentReply(string text, bool isAiReply, string langHint)
         {
             bool allowed = isAiReply ? settings.AiSpeakReplies : settings.VoiceReplyEnabled;
             if (!allowed || string.IsNullOrEmpty(text)) return;
+
+            if (voiceWake != null) voiceWake.Pause();
+            isTtsSpeaking = true;
+            ttsResumeDelay = 0f;
+
+            // Try Windows OneCore (en-IN Heera/Ravi, hi-IN Kalpana/Hemant) first!
+            bool started = oneCoreVoice.SpeakAsync(text, langHint, delegate
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isTtsSpeaking = false;
+                            ttsResumeDelay = 0.35f;
+                        }));
+                    }
+                    catch { isTtsSpeaking = false; }
+                }
+                else
+                {
+                    isTtsSpeaking = false;
+                }
+            });
+            if (started) return;
+
+            // Fallback to legacy System.Speech.Synthesis.SpeechSynthesizer
             if (speechSynth == null)
             {
+                isTtsSpeaking = false;
+                ttsResumeDelay = 0.35f;
                 TrySpeak(CatVoiceKind.Trill, true);
                 return;
             }
             try
             {
-                if (voiceWake != null) voiceWake.Pause();
-                isTtsSpeaking = true;
-                ttsResumeDelay = 0f;
                 speechSynth.SpeakAsyncCancelAll();
                 speechSynth.SpeakAsync(text);
             }
@@ -4945,7 +5273,7 @@ namespace MinkyDesktopCat
                 fx.ShowAgentBubble("Hi!", 2.5f, true);
 
             if (settings.VoiceReplyEnabled)
-                SpeakAgentReply("Hi!", false);
+                SpeakAgentReply("Hi!", false, "en-IN");
             else
                 TrySpeak(CatVoiceKind.Trill, true);
         }
@@ -5044,6 +5372,7 @@ namespace MinkyDesktopCat
                 try { askForm.Close(); askForm.Dispose(); } catch { }
                 askForm = null;
             }
+            try { oneCoreVoice.Dispose(); } catch { }
             if (speechSynth != null)
             {
                 try { speechSynth.SpeakCompleted -= OnSpeakCompleted; } catch { }
@@ -5886,10 +6215,14 @@ namespace MinkyDesktopCat
                     ? ("Voice: " + voiceWake.StatusText + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
                     : "Voice: Off";
                 string aiInfo = "AI: " + aiRouter.LastAiProvider + (aiRouter.LastAiLatencyMs > 0 ? (" (" + aiRouter.LastAiLatencyMs + "ms)") : "");
+                string ttsInfo = "TTS: " + (oneCoreVoice.IsAvailable
+                    ? ("OneCore EN=" + (oneCoreVoice.ActiveEnVoiceName.Length > 0 ? oneCoreVoice.ActiveEnVoiceName : "none") +
+                       " HI=" + (oneCoreVoice.ActiveHiVoiceName.Length > 0 ? oneCoreVoice.ActiveHiVoiceName : "none"))
+                    : "Legacy SAPI fallback");
                 string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : ((wakeStatusNote.Length > 0) ? (" | " + wakeStatusNote) : "");
                 fx.DebugText = string.Format(
-                    "{0} | State: {1} | Last: {2}{8}\n{9} | {10}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
-                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo, aiInfo);
+                    "{0} | State: {1} | Last: {2}{8}\n{9} | {10}\n{11}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo, aiInfo, ttsInfo);
             }
             else
             {
