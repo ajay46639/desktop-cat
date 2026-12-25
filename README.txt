@@ -2,18 +2,18 @@ MINKY - Lightweight Custom Windows Desktop Cat (.exe)
 ======================================================
 
 Zero installs, zero Python/Node/Electron bloat. Compiles natively on Windows 10/11
-using the built-in .NET Framework 4.x C# compiler into a tiny ~148 KB DesktopCat.exe.
+using the built-in .NET Framework 4.x C# compiler into a tiny ~190.5 KB DesktopCat.exe.
 
 DOWNLOADS
 ---------
-* v2.0.0 (Latest):          https://github.com/ajay46639/desktop-cat/releases/tag/v2.0.0
-* v1.0.0 (Stable fallback): https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0
+* v3.0.0 (Latest - AI Voice & Chat): https://github.com/ajay46639/desktop-cat/releases/tag/v3.0.0
+* v2.0.0 (Stable fallback):          https://github.com/ajay46639/desktop-cat/releases/tag/v2.0.0
+* v1.0.0 (Original fallback):        https://github.com/ajay46639/desktop-cat/releases/tag/v1.0.0
 
   - Exit any running previous version from the system tray before launching another
-    version (both share the same single-instance mutex).
+    version (all versions share the same single-instance mutex).
   - GitHub Releases automatically attaches Source code (zip) and Source code (tar.gz)
     for each tag.
-  - Full AI chat and cloud voice responses are planned for a future version after v2.0.0.
 
 QUICK START
 -----------
@@ -72,28 +72,40 @@ WHAT MINKY DOES
   - Hover CPU/RAM tag: hovering briefly over Minky displays a compact "CPU xx%  RAM xx%"
     pill tag above its head (sampled via lightweight Win32 GetSystemTimes +
     GlobalMemoryStatusEx; toggleable via "Show CPU/RAM Tag on Hover").
-  - Offline voice wake & agent speech bubble (Phase 1): 100% local via built-in System.Speech
-    (zero API keys, no cloud calls). Say "Minky", "Hey Minky", "Hi Minky", or "Hello Minky"
-    (or press Alt+M) and Minky turns, waves its front paw (WaveHi), displays a warm-cream
-    speech bubble ("Hi!" / crisp vector waving-paw badge), and optionally speaks "Hi!" back
-    while pausing recognition to avoid self-triggers (voicewake=1, voicereply=1 in settings.ini).
-    Tip: check Windows Microphone Privacy Settings if desktop apps are blocked from the mic.
-    build.bat automatically references Windows' built-in System.Speech.dll and System.Web.Extensions.dll.
-  - Minky AI Voice & Chat (v3-ai branch):
-    * Voice Q&A ("Hey Minky" / Alt+M): records a short WAV via winmm.dll (up to 6s, auto-stops
-      on silence, press Alt+M again to submit early, temp WAV always deleted) with strict mic
-      handoff so recognition never re-triggers itself.
-    * Typed chat (Ctrl+Alt+M / "Ask Minky..."): compact floating warm-cream box with Enter
-      to send, Escape to close, Clear, Keys, and an expandable detail view for longer answers.
-    * Local zero-quota commands: CPU/RAM stats, time/date, nap, zoomies, parkour, steal cursor,
-      hang, portal, yarn, fish/treat, laser, tidy icons, wave/hi, mute/unmute, clear chat.
-    * Free-tier fallback router: Gemini -> Groq -> OpenRouter (direct Gemini audio inlineData
-      or Groq Whisper STT fallback). Model IDs are editable in tray -> "AI Settings...".
-    * settings.ini keys: aienabled, aivoiceinput, aivoiceoutput, gemini_key, gemini_model,
-      groq_key, groq_model, groq_stt_model, openrouter_key, openrouter_model.
-    * Privacy: keys stay strictly local in %APPDATA%\MinkyCat\settings.ini (never committed,
-      never shown in logs/bubbles). Avoid entering passwords or private files on free tiers;
-      check provider dashboards for current free-tier quotas and model names.
+  - Minky AI Voice & Chat (v3.0.0):
+    * Always-on wake word ("Minky", "Hey Minky", "Hi Minky", "Hello Minky", "Okay Minky",
+      "Wake up Minky", phonetic variants) + Alt+M hotkey: offline System.Speech listener
+      with auto-restart watchdog, then short WAV recording via winmm.dll (full 16kHz 16-bit
+      mono PCM format with automatic default-format fallback; press Alt+M again to submit
+      early; temp WAV always deleted immediately).
+    * Typed chat (Ctrl+Alt+M / tray "Ask Minky..."): compact floating warm-cream box with
+      Enter to send, Escape to close, Clear, Keys, and expandable detail view for longer
+      answers.
+    * English OneCore TTS: always speaks English using Windows OneCore (prefers Indian
+      English male Microsoft Ravi if installed, else Microsoft Zira; pauses mic while
+      speaking so it never re-triggers itself).
+    * Local zero-quota commands (no API key needed): CPU/RAM stats, time/date, nap, zoomies,
+      parkour, steal cursor, hang, portal, yarn, fish/treat, laser, tidy icons, wave/hi,
+      mute/unmute, clear chat.
+    * Free-tier fallback AI router: Gemini -> Groq -> OpenRouter (direct Gemini audio
+      inlineData or Groq Whisper STT fallback; rolling 6-turn RAM history).
+
+HOW TO ADD FREE API KEYS (OPTIONAL FOR GENERAL QUESTIONS)
+---------------------------------------------------------
+1. Get one (or all three for automatic fallback):
+   - Gemini:     https://aistudio.google.com/apikey  (default: gemini-3.5-flash-lite)
+   - Groq:       https://console.groq.com/keys       (default: openai/gpt-oss-20b / whisper-large-v3-turbo)
+   - OpenRouter: https://openrouter.ai/keys          (default: openrouter/free)
+2. Right-click Minky (or tray icon) -> "AI Settings..." (or Ctrl+Alt+M -> Keys).
+3. Paste your key(s) (masked by default; editable model IDs) and click Save.
+4. Keys stay strictly local in %APPDATA%\MinkyCat\settings.ini (aienabled, aivoiceinput,
+   aivoiceoutput, gemini_key, gemini_model, groq_key, groq_model, groq_stt_model,
+   openrouter_key, openrouter_model). Never committed to GitHub; never printed in logs.
+   Free-tier APIs may log prompts - avoid entering passwords or private files.
+5. Tip: enable "Debug / Behavior Info" to check live mic level [lvl=...], wake status,
+   active OneCore TTS voice, and AI provider/latency. Check Windows Privacy -> Microphone
+   if desktop apps are blocked from the mic. build.bat auto-references System.Speech.dll
+   and System.Web.Extensions.dll.
   - Elusive Mode (ON by default): dodges direct fast grab lunges or repeated click grabs
     without running away from normal playful cursor movement.
   - Move slowly over it (or quick left-click) to pet it for slow blinks, hearts, and purrs,
