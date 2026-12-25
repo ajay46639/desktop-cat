@@ -35,12 +35,21 @@ if not exist "%SPEECH_DLL%" (
     exit /b 1
 )
 
+set "WEB_EXT_DLL=%FW%\System.Web.Extensions.dll"
+if not exist "%WEB_EXT_DLL%" (
+    echo [ERROR] Built-in Windows System.Web.Extensions.dll was not found.
+    echo Ensure ".NET Framework 4.8" is installed and try again.
+    pause
+    exit /b 1
+)
+
 echo Stopping any running DesktopCat.exe...
 taskkill /IM DesktopCat.exe /F >nul 2>&1
 
 echo Compiling DesktopCat.cs using:
 echo   %CSC%
 echo   %SPEECH_DLL%
+echo   %WEB_EXT_DLL%
 echo.
 
 "%CSC%" /noconfig /target:winexe /optimize+ /platform:anycpu /codepage:65001 ^
@@ -49,6 +58,7 @@ echo.
     /r:"%FW%\System.Drawing.dll" ^
     /r:"%FW%\System.Windows.Forms.dll" ^
     /r:"%SPEECH_DLL%" ^
+    /r:"%WEB_EXT_DLL%" ^
     /out:"%~dp0DesktopCat.exe" ^
     "%~dp0DesktopCat.cs"
 

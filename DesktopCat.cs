@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -7,11 +8,14 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Media;
+using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
 using System.Speech.Synthesis;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -36,6 +40,7 @@ namespace MinkyDesktopCat
                 return;
             }
 
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
             NativeMethods.SetDpiAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -81,6 +86,7 @@ namespace MinkyDesktopCat
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
         public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
         public const uint VK_M = 0x4D;
         public const int WM_HOTKEY = 0x0312;
 
@@ -252,6 +258,9 @@ namespace MinkyDesktopCat
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("winmm.dll", CharSet = CharSet.Auto)]
+        public static extern int mciSendString(string command, StringBuilder returnValue, int returnLength, IntPtr winHandle);
 
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern bool UpdateLayeredWindow(
@@ -774,7 +783,24 @@ namespace MinkyDesktopCat
         public bool GrabCursorEnabled = true;
         public bool VoiceWakeEnabled = true;
         public bool VoiceReplyEnabled = true;
+        public bool AiEnabled = true;
+        public bool AiVoiceQuestionEnabled = true;
+        public bool AiSpeakReplies = true;
+        public string GeminiApiKey = "";
+        public string GeminiModel = "gemini-3.5-flash-lite";
+        public string GroqApiKey = "";
+        public string GroqModel = "openai/gpt-oss-20b";
+        public string GroqSttModel = "whisper-large-v3-turbo";
+        public string OpenRouterApiKey = "";
+        public string OpenRouterModel = "openrouter/free";
         public bool StartWithWindows = true;
+
+        public bool HasAnyAiKey()
+        {
+            return !string.IsNullOrEmpty(GeminiApiKey.Trim()) ||
+                   !string.IsNullOrEmpty(GroqApiKey.Trim()) ||
+                   !string.IsNullOrEmpty(OpenRouterApiKey.Trim());
+        }
         public bool DebugInfo = false;
         public bool ShowStatsOnHover = true;
         public int MoodPreset = 0; // 0 = Natural, 1 = Sleepy, 2 = Playful
@@ -833,6 +859,16 @@ namespace MinkyDesktopCat
                         else if (key == "grabcursor") GrabCursorEnabled = ParseBool(val, GrabCursorEnabled);
                         else if (key == "voicewake") VoiceWakeEnabled = ParseBool(val, VoiceWakeEnabled);
                         else if (key == "voicereply") VoiceReplyEnabled = ParseBool(val, VoiceReplyEnabled);
+                        else if (key == "aienabled") AiEnabled = ParseBool(val, AiEnabled);
+                        else if (key == "aivoiceinput") AiVoiceQuestionEnabled = ParseBool(val, AiVoiceQuestionEnabled);
+                        else if (key == "aivoiceoutput") AiSpeakReplies = ParseBool(val, AiSpeakReplies);
+                        else if (key == "gemini_key") GeminiApiKey = val;
+                        else if (key == "gemini_model" && val.Length > 0) GeminiModel = val;
+                        else if (key == "groq_key") GroqApiKey = val;
+                        else if (key == "groq_model" && val.Length > 0) GroqModel = val;
+                        else if (key == "groq_stt_model" && val.Length > 0) GroqSttModel = val;
+                        else if (key == "openrouter_key") OpenRouterApiKey = val;
+                        else if (key == "openrouter_model" && val.Length > 0) OpenRouterModel = val;
                         else if (key == "startup") StartWithWindows = ParseBool(val, StartWithWindows);
                         else if (key == "debug") DebugInfo = ParseBool(val, DebugInfo);
                         else if (key == "showstats") ShowStatsOnHover = ParseBool(val, ShowStatsOnHover);
@@ -876,6 +912,16 @@ namespace MinkyDesktopCat
                 sb.AppendLine("grabcursor=" + (GrabCursorEnabled ? "1" : "0"));
                 sb.AppendLine("voicewake=" + (VoiceWakeEnabled ? "1" : "0"));
                 sb.AppendLine("voicereply=" + (VoiceReplyEnabled ? "1" : "0"));
+                sb.AppendLine("aienabled=" + (AiEnabled ? "1" : "0"));
+                sb.AppendLine("aivoiceinput=" + (AiVoiceQuestionEnabled ? "1" : "0"));
+                sb.AppendLine("aivoiceoutput=" + (AiSpeakReplies ? "1" : "0"));
+                sb.AppendLine("gemini_key=" + (GeminiApiKey ?? "").Trim());
+                sb.AppendLine("gemini_model=" + (string.IsNullOrEmpty((GeminiModel ?? "").Trim()) ? "gemini-3.5-flash-lite" : GeminiModel.Trim()));
+                sb.AppendLine("groq_key=" + (GroqApiKey ?? "").Trim());
+                sb.AppendLine("groq_model=" + (string.IsNullOrEmpty((GroqModel ?? "").Trim()) ? "openai/gpt-oss-20b" : GroqModel.Trim()));
+                sb.AppendLine("groq_stt_model=" + (string.IsNullOrEmpty((GroqSttModel ?? "").Trim()) ? "whisper-large-v3-turbo" : GroqSttModel.Trim()));
+                sb.AppendLine("openrouter_key=" + (OpenRouterApiKey ?? "").Trim());
+                sb.AppendLine("openrouter_model=" + (string.IsNullOrEmpty((OpenRouterModel ?? "").Trim()) ? "openrouter/free" : OpenRouterModel.Trim()));
                 sb.AppendLine("startup=" + (StartWithWindows ? "1" : "0"));
                 sb.AppendLine("debug=" + (DebugInfo ? "1" : "0"));
                 sb.AppendLine("showstats=" + (ShowStatsOnHover ? "1" : "0"));
@@ -1266,6 +1312,1642 @@ namespace MinkyDesktopCat
         }
     }
 
+    internal class AiSettingsForm : Form
+    {
+        private readonly CatSettings settings;
+        private readonly CheckBox chkAiEnabled;
+        private readonly CheckBox chkVoiceInput;
+        private readonly CheckBox chkSpeakReplies;
+        private readonly CheckBox chkShowKeys;
+        private readonly TextBox txtGeminiKey;
+        private readonly TextBox txtGeminiModel;
+        private readonly TextBox txtGroqKey;
+        private readonly TextBox txtGroqModel;
+        private readonly TextBox txtGroqSttModel;
+        private readonly TextBox txtOpenRouterKey;
+        private readonly TextBox txtOpenRouterModel;
+
+        public AiSettingsForm(CatSettings catSettings)
+        {
+            settings = catSettings;
+            Text = "Minky AI Settings";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            ClientSize = new Size(460, 448);
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            BackColor = Color.FromArgb(255, 252, 247);
+
+            int y = 14;
+            chkAiEnabled = new CheckBox();
+            chkAiEnabled.Text = "Enable Minky AI";
+            chkAiEnabled.Location = new Point(18, y);
+            chkAiEnabled.AutoSize = true;
+            chkAiEnabled.Checked = settings.AiEnabled;
+            Controls.Add(chkAiEnabled);
+            y += 24;
+
+            chkVoiceInput = new CheckBox();
+            chkVoiceInput.Text = "Voice Questions after \"Hey Minky\" / Alt+M";
+            chkVoiceInput.Location = new Point(18, y);
+            chkVoiceInput.AutoSize = true;
+            chkVoiceInput.Checked = settings.AiVoiceQuestionEnabled;
+            Controls.Add(chkVoiceInput);
+            y += 24;
+
+            chkSpeakReplies = new CheckBox();
+            chkSpeakReplies.Text = "Speak AI Replies";
+            chkSpeakReplies.Location = new Point(18, y);
+            chkSpeakReplies.AutoSize = true;
+            chkSpeakReplies.Checked = settings.AiSpeakReplies;
+            Controls.Add(chkSpeakReplies);
+
+            chkShowKeys = new CheckBox();
+            chkShowKeys.Text = "Show keys";
+            chkShowKeys.Location = new Point(352, y);
+            chkShowKeys.AutoSize = true;
+            chkShowKeys.CheckedChanged += delegate
+            {
+                bool mask = !chkShowKeys.Checked;
+                txtGeminiKey.UseSystemPasswordChar = mask;
+                txtGroqKey.UseSystemPasswordChar = mask;
+                txtOpenRouterKey.UseSystemPasswordChar = mask;
+            };
+            Controls.Add(chkShowKeys);
+            y += 30;
+
+            txtGeminiKey = AddRow("Gemini API Key:", settings.GeminiApiKey, true, ref y);
+            txtGeminiModel = AddRow("Gemini Model:", settings.GeminiModel, false, ref y);
+            y += 6;
+            txtGroqKey = AddRow("Groq API Key:", settings.GroqApiKey, true, ref y);
+            txtGroqModel = AddRow("Groq Model:", settings.GroqModel, false, ref y);
+            txtGroqSttModel = AddRow("Groq STT Model:", settings.GroqSttModel, false, ref y);
+            y += 6;
+            txtOpenRouterKey = AddRow("OpenRouter API Key:", settings.OpenRouterApiKey, true, ref y);
+            txtOpenRouterModel = AddRow("OpenRouter Model:", settings.OpenRouterModel, false, ref y);
+            y += 8;
+
+            Label note = new Label();
+            note.Text = "Keys are saved locally in %APPDATA%\\MinkyCat\\settings.ini (never uploaded to GitHub). Free-tier APIs may log prompts - avoid entering passwords or private files.";
+            note.Location = new Point(18, y);
+            note.Size = new Size(424, 40);
+            note.ForeColor = Color.FromArgb(110, 86, 68);
+            note.Font = new Font("Segoe UI", 8f, FontStyle.Regular);
+            Controls.Add(note);
+            y += 46;
+
+            Button btnClear = new Button();
+            btnClear.Text = "Clear Keys";
+            btnClear.Location = new Point(18, y);
+            btnClear.Size = new Size(92, 30);
+            btnClear.Click += delegate
+            {
+                txtGeminiKey.Text = "";
+                txtGroqKey.Text = "";
+                txtOpenRouterKey.Text = "";
+            };
+            Controls.Add(btnClear);
+
+            Button btnCancel = new Button();
+            btnCancel.Text = "Cancel";
+            btnCancel.DialogResult = DialogResult.Cancel;
+            btnCancel.Location = new Point(256, y);
+            btnCancel.Size = new Size(88, 30);
+            Controls.Add(btnCancel);
+
+            Button btnSave = new Button();
+            btnSave.Text = "Save";
+            btnSave.Location = new Point(354, y);
+            btnSave.Size = new Size(88, 30);
+            btnSave.Click += OnSaveClick;
+            Controls.Add(btnSave);
+
+            AcceptButton = btnSave;
+            CancelButton = btnCancel;
+        }
+
+        private TextBox AddRow(string labelText, string value, bool isPassword, ref int y)
+        {
+            Label lbl = new Label();
+            lbl.Text = labelText;
+            lbl.Location = new Point(18, y + 3);
+            lbl.Size = new Size(128, 20);
+            Controls.Add(lbl);
+
+            TextBox tb = new TextBox();
+            tb.Location = new Point(150, y);
+            tb.Size = new Size(292, 24);
+            tb.Text = value ?? "";
+            tb.UseSystemPasswordChar = isPassword;
+            Controls.Add(tb);
+
+            y += 30;
+            return tb;
+        }
+
+        private void OnSaveClick(object sender, EventArgs e)
+        {
+            settings.AiEnabled = chkAiEnabled.Checked;
+            settings.AiVoiceQuestionEnabled = chkVoiceInput.Checked;
+            settings.AiSpeakReplies = chkSpeakReplies.Checked;
+            settings.GeminiApiKey = txtGeminiKey.Text.Trim();
+            settings.GeminiModel = string.IsNullOrEmpty(txtGeminiModel.Text.Trim()) ? "gemini-3.5-flash-lite" : txtGeminiModel.Text.Trim();
+            settings.GroqApiKey = txtGroqKey.Text.Trim();
+            settings.GroqModel = string.IsNullOrEmpty(txtGroqModel.Text.Trim()) ? "openai/gpt-oss-20b" : txtGroqModel.Text.Trim();
+            settings.GroqSttModel = string.IsNullOrEmpty(txtGroqSttModel.Text.Trim()) ? "whisper-large-v3-turbo" : txtGroqSttModel.Text.Trim();
+            settings.OpenRouterApiKey = txtOpenRouterKey.Text.Trim();
+            settings.OpenRouterModel = string.IsNullOrEmpty(txtOpenRouterModel.Text.Trim()) ? "openrouter/free" : txtOpenRouterModel.Text.Trim();
+            settings.Save();
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    internal class AiResponse
+    {
+        public string Reply = "";
+        public string Detail = "";
+        public string Heard = "";
+        public string Lang = "";
+        public string Action = "none";
+        public string Source = "";
+        public bool Ok = true;
+    }
+
+    internal class AiTurn
+    {
+        public string Role;
+        public string Text;
+        public AiTurn(string role, string text)
+        {
+            Role = role;
+            Text = text;
+        }
+    }
+
+    internal static class LocalCommandMatcher
+    {
+        public static string Normalize(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            StringBuilder sb = new StringBuilder(raw.Length);
+            bool prevSpace = true;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = char.ToLowerInvariant(raw[i]);
+                if (char.IsLetterOrDigit(ch))
+                {
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+                else if (char.IsWhiteSpace(ch) && !prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static bool ContainsWordOrPhrase(string norm, string phrase)
+        {
+            if (norm == phrase) return true;
+            if (norm.StartsWith(phrase + " ")) return true;
+            if (norm.EndsWith(" " + phrase)) return true;
+            if (norm.IndexOf(" " + phrase + " ", StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
+        public static bool ShouldWantLongText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            string n = Normalize(raw);
+            if (n.Length > 75) return true;
+            return ContainsWordOrPhrase(n, "explain") ||
+                   ContainsWordOrPhrase(n, "how does") ||
+                   ContainsWordOrPhrase(n, "why does") ||
+                   ContainsWordOrPhrase(n, "in detail") ||
+                   ContainsWordOrPhrase(n, "step by step") ||
+                   ContainsWordOrPhrase(n, "difference between");
+        }
+
+        public static AiResponse TryMatch(string rawInput, int cpuPct, int ramPct)
+        {
+            string n = Normalize(rawInput);
+            if (n.Length == 0) return null;
+
+            AiResponse r = new AiResponse();
+            r.Source = "local";
+
+            // Memory & voice controls
+            if (ContainsWordOrPhrase(n, "clear chat") || ContainsWordOrPhrase(n, "forget chat") || ContainsWordOrPhrase(n, "reset chat"))
+            {
+                r.Reply = "Okay, I cleared our chat memory.";
+                r.Action = "clear_chat";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "be quiet") || ContainsWordOrPhrase(n, "stop talking") || ContainsWordOrPhrase(n, "mute"))
+            {
+                r.Reply = "Okay, staying quiet now.";
+                r.Action = "mute";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "unmute") || ContainsWordOrPhrase(n, "speak again"))
+            {
+                r.Reply = "Voice replies are back on!";
+                r.Action = "unmute";
+                return r;
+            }
+
+            // System stats
+            if (ContainsWordOrPhrase(n, "cpu") || ContainsWordOrPhrase(n, "ram") ||
+                ContainsWordOrPhrase(n, "memory") || ContainsWordOrPhrase(n, "pc stats") ||
+                ContainsWordOrPhrase(n, "usage"))
+            {
+                r.Reply = string.Format("CPU is at {0} percent and RAM is {1} percent.", cpuPct, ramPct);
+                r.Action = "stats";
+                return r;
+            }
+
+            // Time & date
+            if (ContainsWordOrPhrase(n, "what day") || ContainsWordOrPhrase(n, "date"))
+            {
+                r.Reply = "Today is " + DateTime.Now.ToString("dddd, MMMM d", CultureInfo.CurrentCulture) + ".";
+                r.Action = "none";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "what time") || ContainsWordOrPhrase(n, "time") || ContainsWordOrPhrase(n, "clock"))
+            {
+                r.Reply = "It is " + DateTime.Now.ToString("h:mm tt", CultureInfo.CurrentCulture) + ".";
+                r.Action = "none";
+                return r;
+            }
+
+            // Cat actions
+            if (ContainsWordOrPhrase(n, "steal cursor") || ContainsWordOrPhrase(n, "grab cursor") || ContainsWordOrPhrase(n, "take my cursor"))
+            {
+                r.Reply = "Catch me if you can!";
+                r.Action = "steal_cursor";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "tidy icons") || ContainsWordOrPhrase(n, "reset icons") || ContainsWordOrPhrase(n, "clean icons"))
+            {
+                r.Reply = "Putting those icons back neatly.";
+                r.Action = "tidy_icons";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "parkour"))
+            {
+                r.Reply = "Parkour time!";
+                r.Action = "parkour";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "zoomies") || ContainsWordOrPhrase(n, "run fast"))
+            {
+                r.Reply = "Zoomies activated!";
+                r.Action = "zoomies";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "tab edge") || ContainsWordOrPhrase(n, "hang"))
+            {
+                r.Reply = "Hanging onto the edge!";
+                r.Action = "hang";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "portal"))
+            {
+                r.Reply = "See you on the other side!";
+                r.Action = "portal";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "yarn"))
+            {
+                r.Reply = "Ooh, yarn ball!";
+                r.Action = "yarn";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "fish") || ContainsWordOrPhrase(n, "treat"))
+            {
+                r.Reply = "Yum, fish treat!";
+                r.Action = "fish";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "laser"))
+            {
+                r.Reply = "Red dot spotted!";
+                r.Action = "laser";
+                return r;
+            }
+            if (ContainsWordOrPhrase(n, "nap") || ContainsWordOrPhrase(n, "sleep"))
+            {
+                r.Reply = "Time for a cozy nap.";
+                r.Action = "nap";
+                return r;
+            }
+            if (n == "hi" || n == "hello" || n == "hey" || n == "wave" || n == "hi minky" || n == "hey minky" || n == "hello minky" || n == "minky")
+            {
+                r.Reply = "Hi there!";
+                r.Action = "wave";
+                return r;
+            }
+
+            return null;
+        }
+    }
+
+    internal class AiRouter
+    {
+        private const int MaxTurns = 6;
+        private const int HttpTimeoutMs = 12000;
+        private static readonly HashSet<string> ValidActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "none", "wave", "nap", "zoomies", "parkour", "steal_cursor",
+            "hang", "portal", "tidy_icons", "stats", "yarn", "fish", "laser"
+        };
+
+        private readonly List<AiTurn> history = new List<AiTurn>();
+        private readonly object histLock = new object();
+
+        public string LastAiProvider = "none";
+        public long LastAiLatencyMs = 0;
+
+        public void ClearHistory()
+        {
+            lock (histLock)
+            {
+                history.Clear();
+            }
+        }
+
+        private List<AiTurn> GetHistorySnapshot()
+        {
+            lock (histLock)
+            {
+                return new List<AiTurn>(history);
+            }
+        }
+
+        private void RecordTurn(string userText, string assistantReply)
+        {
+            if (string.IsNullOrEmpty(userText) || string.IsNullOrEmpty(assistantReply)) return;
+            lock (histLock)
+            {
+                history.Add(new AiTurn("user", userText));
+                history.Add(new AiTurn("assistant", assistantReply));
+                while (history.Count > MaxTurns * 2)
+                {
+                    history.RemoveAt(0);
+                }
+            }
+        }
+
+        private static string BuildSystemPrompt(bool wantLongText, bool isAudio)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("You are Minky, a witty orange desktop cat living on the user's Windows PC. ");
+            sb.Append("Reply in ONE short, natural spoken English sentence (under 20 words), plain text only, no markdown or emojis. ");
+            sb.Append("Always reply in English. ");
+            if (isAudio)
+            {
+                sb.Append("Transcribe what the user asked into \"heard\". ");
+                sb.Append("Respond as JSON: {\"heard\":\"...\",\"reply\":\"...\",\"action\":\"none\"} ");
+            }
+            else if (wantLongText)
+            {
+                sb.Append("Include a concise plain-text \"detail\" field (up to 4-6 short English sentences, no markdown) alongside the short 1-sentence \"reply\". ");
+                sb.Append("Respond as JSON: {\"reply\":\"...\",\"detail\":\"...\",\"action\":\"none\"} ");
+            }
+            else
+            {
+                sb.Append("Respond as JSON: {\"reply\":\"...\",\"action\":\"none\"} ");
+            }
+            sb.Append("where action may be none, wave, nap, zoomies, parkour, steal_cursor, hang, tidy_icons, stats, yarn, fish, or laser.");
+            return sb.ToString();
+        }
+
+        public static string CleanPlainText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string t = s.Replace("*", "").Replace("`", "").Replace("#", "").Replace("\r", " ").Replace("\n", " ").Trim();
+            while (t.Contains("  ")) t = t.Replace("  ", " ");
+            return t;
+        }
+
+        private static string StripCodeFences(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string t = raw.Trim();
+            if (t.StartsWith("```"))
+            {
+                int nl = t.IndexOf('\n');
+                if (nl >= 0) t = t.Substring(nl + 1);
+                else t = t.Substring(3);
+                int end = t.LastIndexOf("```", StringComparison.Ordinal);
+                if (end >= 0) t = t.Substring(0, end);
+            }
+            return t.Trim();
+        }
+
+        private static AiResponse ParseModelJson(string rawText, string provider)
+        {
+            AiResponse res = new AiResponse();
+            res.Source = provider;
+            res.Ok = true;
+            string cleaned = StripCodeFences(rawText);
+            if (string.IsNullOrEmpty(cleaned))
+            {
+                res.Ok = false;
+                return res;
+            }
+
+            try
+            {
+                JavaScriptSerializer jss = new JavaScriptSerializer();
+                object obj = jss.DeserializeObject(cleaned);
+                Dictionary<string, object> dict = obj as Dictionary<string, object>;
+                if (dict != null)
+                {
+                    string reply = GetDictString(dict, "reply");
+                    string detail = GetDictString(dict, "detail");
+                    string heard = GetDictString(dict, "heard");
+                    string lang = GetDictString(dict, "lang");
+                    string act = GetDictString(dict, "action");
+                    if (!string.IsNullOrEmpty(reply))
+                    {
+                        res.Reply = CleanPlainText(reply);
+                        res.Detail = string.IsNullOrEmpty(detail) ? "" : detail.Replace("*", "").Replace("`", "").Replace("#", "").Trim();
+                        res.Heard = CleanPlainText(heard);
+                        res.Lang = string.IsNullOrEmpty(lang) ? "" : lang.Trim();
+                        if (!string.IsNullOrEmpty(act) && ValidActions.Contains(act.Trim()))
+                            res.Action = act.Trim().ToLowerInvariant();
+                        else
+                            res.Action = "none";
+                        return res;
+                    }
+                }
+            }
+            catch { }
+
+            // Graceful plain-text fallback if model ignored JSON format
+            res.Reply = CleanPlainText(cleaned);
+            if (res.Reply.Length > 180)
+            {
+                res.Detail = res.Reply;
+                res.Reply = res.Reply.Substring(0, 177) + "...";
+            }
+            res.Action = "none";
+            return res;
+        }
+
+        private static string GetDictString(Dictionary<string, object> dict, string key)
+        {
+            if (dict == null) return "";
+            object v;
+            if (dict.TryGetValue(key, out v) && v != null) return v.ToString();
+            return "";
+        }
+
+        public void AskTextAsync(CatSettings settings, string prompt, bool wantLongText, int cpuPct, int ramPct, Action<AiResponse> callback)
+        {
+            string q = (prompt ?? "").Trim();
+            string gKey = (settings.GeminiApiKey ?? "").Trim();
+            string gModel = string.IsNullOrEmpty((settings.GeminiModel ?? "").Trim()) ? "gemini-3.5-flash-lite" : settings.GeminiModel.Trim();
+            string qKey = (settings.GroqApiKey ?? "").Trim();
+            string qModel = string.IsNullOrEmpty((settings.GroqModel ?? "").Trim()) ? "openai/gpt-oss-20b" : settings.GroqModel.Trim();
+            string oKey = (settings.OpenRouterApiKey ?? "").Trim();
+            string oModel = string.IsNullOrEmpty((settings.OpenRouterModel ?? "").Trim()) ? "openrouter/free" : settings.OpenRouterModel.Trim();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                AiResponse ans = AskTextBlocking(q, wantLongText, gKey, gModel, qKey, qModel, oKey, oModel);
+                if (callback != null) callback(ans);
+            });
+        }
+
+        public void AskAudioAsync(CatSettings settings, byte[] wavBytes, int cpuPct, int ramPct, Action<AiResponse> callback)
+        {
+            string gKey = (settings.GeminiApiKey ?? "").Trim();
+            string gModel = string.IsNullOrEmpty((settings.GeminiModel ?? "").Trim()) ? "gemini-3.5-flash-lite" : settings.GeminiModel.Trim();
+            string qKey = (settings.GroqApiKey ?? "").Trim();
+            string qModel = string.IsNullOrEmpty((settings.GroqModel ?? "").Trim()) ? "openai/gpt-oss-20b" : settings.GroqModel.Trim();
+            string qStt = string.IsNullOrEmpty((settings.GroqSttModel ?? "").Trim()) ? "whisper-large-v3-turbo" : settings.GroqSttModel.Trim();
+            string oKey = (settings.OpenRouterApiKey ?? "").Trim();
+            string oModel = string.IsNullOrEmpty((settings.OpenRouterModel ?? "").Trim()) ? "openrouter/free" : settings.OpenRouterModel.Trim();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                bool sawRateLimit = false;
+                bool anyKey = gKey.Length > 0 || qKey.Length > 0 || oKey.Length > 0;
+                if (!anyKey)
+                {
+                    LastAiProvider = "none";
+                    LastAiLatencyMs = 0;
+                    if (callback != null)
+                        callback(MakeError("Add a free API key in AI Settings!"));
+                    return;
+                }
+
+                // Primary: direct WAV inlineData to Gemini (saves a separate STT call!)
+                if (gKey.Length > 0 && wavBytes != null && wavBytes.Length > 0)
+                {
+                    int status;
+                    AiResponse gAns = CallGeminiAudio(gKey, gModel, wavBytes, out status);
+                    if (gAns != null && gAns.Ok && !string.IsNullOrEmpty(gAns.Reply))
+                    {
+                        sw.Stop();
+                        LastAiProvider = "gemini-audio";
+                        LastAiLatencyMs = sw.ElapsedMilliseconds;
+                        // Check if local command matches what Gemini heard!
+                        if (!string.IsNullOrEmpty(gAns.Heard))
+                        {
+                            AiResponse loc = LocalCommandMatcher.TryMatch(gAns.Heard, cpuPct, ramPct);
+                            if (loc != null)
+                            {
+                                loc.Heard = gAns.Heard;
+                                if (callback != null) callback(loc);
+                                return;
+                            }
+                            RecordTurn(gAns.Heard, gAns.Reply);
+                        }
+                        if (callback != null) callback(gAns);
+                        return;
+                    }
+                    if (status == 429) sawRateLimit = true;
+                }
+
+                // Fallback: Groq Whisper STT -> LocalCommandMatcher -> Groq/OpenRouter text
+                if (qKey.Length > 0 && wavBytes != null && wavBytes.Length > 0)
+                {
+                    int sttStatus;
+                    string transcript = CallGroqTranscribe(qKey, qStt, wavBytes, out sttStatus);
+                    if (!string.IsNullOrEmpty(transcript))
+                    {
+                        AiResponse local = LocalCommandMatcher.TryMatch(transcript, cpuPct, ramPct);
+                        if (local != null)
+                        {
+                            sw.Stop();
+                            LastAiProvider = "groq-stt+local";
+                            LastAiLatencyMs = sw.ElapsedMilliseconds;
+                            local.Heard = transcript;
+                            if (callback != null) callback(local);
+                            return;
+                        }
+                        AiResponse txtAns = AskTextBlocking(transcript, false, "", gModel, qKey, qModel, oKey, oModel);
+                        txtAns.Heard = transcript;
+                        if (callback != null) callback(txtAns);
+                        return;
+                    }
+                    if (sttStatus == 429) sawRateLimit = true;
+                }
+
+                sw.Stop();
+                LastAiProvider = "error";
+                LastAiLatencyMs = sw.ElapsedMilliseconds;
+                if (callback != null)
+                    callback(MakeError(sawRateLimit ? "Rate limited right now, try in a bit." : "Could not reach AI right now."));
+            });
+        }
+
+        private AiResponse AskTextBlocking(string prompt, bool wantLongText, string gKey, string gModel, string qKey, string qModel, string oKey, string oModel)
+        {
+            if (gKey.Length == 0 && qKey.Length == 0 && oKey.Length == 0)
+            {
+                LastAiProvider = "none";
+                LastAiLatencyMs = 0;
+                return MakeError("Add a free API key in AI Settings!");
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            bool sawRateLimit = false;
+            List<AiTurn> snap = GetHistorySnapshot();
+
+            // 1. Gemini
+            if (gKey.Length > 0)
+            {
+                int status;
+                AiResponse res = CallGeminiText(gKey, gModel, prompt, snap, wantLongText, out status);
+                if (res != null && res.Ok && !string.IsNullOrEmpty(res.Reply))
+                {
+                    sw.Stop();
+                    LastAiProvider = "gemini";
+                    LastAiLatencyMs = sw.ElapsedMilliseconds;
+                    RecordTurn(prompt, res.Reply);
+                    return res;
+                }
+                if (status == 429) sawRateLimit = true;
+            }
+
+            // 2. Groq
+            if (qKey.Length > 0)
+            {
+                int status;
+                AiResponse res = CallOpenAiCompat(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    qKey, qModel, prompt, snap, wantLongText, false, "groq", out status);
+                if (res != null && res.Ok && !string.IsNullOrEmpty(res.Reply))
+                {
+                    sw.Stop();
+                    LastAiProvider = "groq";
+                    LastAiLatencyMs = sw.ElapsedMilliseconds;
+                    RecordTurn(prompt, res.Reply);
+                    return res;
+                }
+                if (status == 429) sawRateLimit = true;
+            }
+
+            // 3. OpenRouter
+            if (oKey.Length > 0)
+            {
+                int status;
+                AiResponse res = CallOpenAiCompat(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    oKey, oModel, prompt, snap, wantLongText, true, "openrouter", out status);
+                if (res != null && res.Ok && !string.IsNullOrEmpty(res.Reply))
+                {
+                    sw.Stop();
+                    LastAiProvider = "openrouter";
+                    LastAiLatencyMs = sw.ElapsedMilliseconds;
+                    RecordTurn(prompt, res.Reply);
+                    return res;
+                }
+                if (status == 429) sawRateLimit = true;
+            }
+
+            sw.Stop();
+            LastAiProvider = "error";
+            LastAiLatencyMs = sw.ElapsedMilliseconds;
+            return MakeError(sawRateLimit ? "Rate limited right now, try in a bit." : "Could not reach AI right now.");
+        }
+
+        private static AiResponse MakeError(string msg)
+        {
+            AiResponse r = new AiResponse();
+            r.Ok = false;
+            r.Source = "error";
+            r.Reply = msg;
+            r.Action = "none";
+            return r;
+        }
+
+        private AiResponse CallGeminiText(string apiKey, string model, string prompt, List<AiTurn> snap, bool wantLongText, out int httpStatus)
+        {
+            httpStatus = 0;
+            string sys = BuildSystemPrompt(wantLongText, false);
+            ArrayList contents = new ArrayList();
+            for (int i = 0; i < snap.Count; i++)
+            {
+                Dictionary<string, object> p = new Dictionary<string, object>();
+                p["text"] = snap[i].Text;
+                Dictionary<string, object> c = new Dictionary<string, object>();
+                c["role"] = (snap[i].Role == "assistant") ? "model" : "user";
+                c["parts"] = new object[] { p };
+                contents.Add(c);
+            }
+            Dictionary<string, object> uPart = new Dictionary<string, object>();
+            uPart["text"] = prompt;
+            Dictionary<string, object> uTurn = new Dictionary<string, object>();
+            uTurn["role"] = "user";
+            uTurn["parts"] = new object[] { uPart };
+            contents.Add(uTurn);
+
+            return SendGeminiRequest(apiKey, model, sys, contents, wantLongText ? 360 : 120, true, out httpStatus);
+        }
+
+        private AiResponse CallGeminiAudio(string apiKey, string model, byte[] wavBytes, out int httpStatus)
+        {
+            httpStatus = 0;
+            string sys = BuildSystemPrompt(false, true);
+            Dictionary<string, object> txtPart = new Dictionary<string, object>();
+            txtPart["text"] = "Listen to the user's question in this audio and respond as Minky in JSON.";
+            Dictionary<string, object> inlineData = new Dictionary<string, object>();
+            inlineData["mimeType"] = "audio/wav";
+            inlineData["data"] = Convert.ToBase64String(wavBytes);
+            Dictionary<string, object> audPart = new Dictionary<string, object>();
+            audPart["inlineData"] = inlineData;
+
+            Dictionary<string, object> uTurn = new Dictionary<string, object>();
+            uTurn["role"] = "user";
+            uTurn["parts"] = new object[] { txtPart, audPart };
+
+            ArrayList contents = new ArrayList();
+            contents.Add(uTurn);
+            return SendGeminiRequest(apiKey, model, sys, contents, 160, true, out httpStatus);
+        }
+
+        private AiResponse SendGeminiRequest(string apiKey, string model, string systemText, ArrayList contents, int maxTokens, bool includeThinkingConfig, out int httpStatus)
+        {
+            httpStatus = 0;
+            string url = "https://generativelanguage.googleapis.com/v1beta/models/" + Uri.EscapeDataString(model) + ":generateContent";
+
+            Dictionary<string, object> sysPart = new Dictionary<string, object>();
+            sysPart["text"] = systemText;
+            Dictionary<string, object> sysInst = new Dictionary<string, object>();
+            sysInst["parts"] = new object[] { sysPart };
+
+            Dictionary<string, object> genCfg = new Dictionary<string, object>();
+            genCfg["maxOutputTokens"] = maxTokens;
+            if (includeThinkingConfig)
+            {
+                Dictionary<string, object> tc = new Dictionary<string, object>();
+                tc["thinkingLevel"] = "minimal";
+                tc["includeThoughts"] = false;
+                genCfg["thinkingConfig"] = tc;
+            }
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["systemInstruction"] = sysInst;
+            payload["contents"] = contents;
+            payload["generationConfig"] = genCfg;
+
+            JavaScriptSerializer jss = new JavaScriptSerializer();
+            jss.MaxJsonLength = 8 * 1024 * 1024;
+            string bodyJson = jss.Serialize(payload);
+            Dictionary<string, string> headers = new Dictionary<string, string>();
+            headers["x-goog-api-key"] = apiKey;
+
+            string respBody;
+            int code = HttpPostJson(url, bodyJson, headers, out respBody);
+            httpStatus = code;
+
+            // If an older Gemini model rejects thinkingConfig/thinkingLevel with HTTP 400, retry once without it
+            if (code == 400 && includeThinkingConfig && !string.IsNullOrEmpty(respBody) &&
+                (respBody.IndexOf("thinkingConfig", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 respBody.IndexOf("thinkingLevel", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                return SendGeminiRequest(apiKey, model, systemText, contents, maxTokens, false, out httpStatus);
+            }
+
+            if (code < 200 || code >= 300 || string.IsNullOrEmpty(respBody)) return null;
+            string outText = ExtractGeminiText(jss, respBody);
+            if (string.IsNullOrEmpty(outText)) return null;
+            return ParseModelJson(outText, "gemini");
+        }
+
+        private static string ExtractGeminiText(JavaScriptSerializer jss, string respJson)
+        {
+            try
+            {
+                Dictionary<string, object> root = jss.DeserializeObject(respJson) as Dictionary<string, object>;
+                if (root == null) return "";
+                object candsObj;
+                if (!root.TryGetValue("candidates", out candsObj)) return "";
+                object[] cands = AsObjectArray(candsObj);
+                if (cands == null || cands.Length == 0) return "";
+                Dictionary<string, object> c0 = cands[0] as Dictionary<string, object>;
+                if (c0 == null) return "";
+                object contentObj;
+                if (!c0.TryGetValue("content", out contentObj)) return "";
+                Dictionary<string, object> content = contentObj as Dictionary<string, object>;
+                if (content == null) return "";
+                object partsObj;
+                if (!content.TryGetValue("parts", out partsObj)) return "";
+                object[] parts = AsObjectArray(partsObj);
+                if (parts == null) return "";
+
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    Dictionary<string, object> part = parts[i] as Dictionary<string, object>;
+                    if (part == null) continue;
+                    object thObj;
+                    if (part.TryGetValue("thought", out thObj) && thObj is bool && (bool)thObj)
+                        continue;
+                    object tObj;
+                    if (part.TryGetValue("text", out tObj) && tObj != null)
+                        sb.Append(tObj.ToString());
+                }
+                return sb.ToString();
+            }
+            catch { return ""; }
+        }
+
+        private AiResponse CallOpenAiCompat(string url, string apiKey, string model, string prompt, List<AiTurn> snap, bool wantLongText, bool isOpenRouter, string providerName, out int httpStatus)
+        {
+            httpStatus = 0;
+            ArrayList msgs = new ArrayList();
+            Dictionary<string, object> sysMsg = new Dictionary<string, object>();
+            sysMsg["role"] = "system";
+            sysMsg["content"] = BuildSystemPrompt(wantLongText, false);
+            msgs.Add(sysMsg);
+
+            for (int i = 0; i < snap.Count; i++)
+            {
+                Dictionary<string, object> m = new Dictionary<string, object>();
+                m["role"] = snap[i].Role;
+                m["content"] = snap[i].Text;
+                msgs.Add(m);
+            }
+            Dictionary<string, object> uMsg = new Dictionary<string, object>();
+            uMsg["role"] = "user";
+            uMsg["content"] = prompt;
+            msgs.Add(uMsg);
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["model"] = model;
+            payload["messages"] = msgs;
+            payload["max_tokens"] = wantLongText ? 360 : 120;
+
+            JavaScriptSerializer jss = new JavaScriptSerializer();
+            string bodyJson = jss.Serialize(payload);
+            Dictionary<string, string> headers = new Dictionary<string, string>();
+            headers["Authorization"] = "Bearer " + apiKey;
+            if (isOpenRouter)
+            {
+                headers["HTTP-Referer"] = "https://github.com/ajay46639/desktop-cat";
+                headers["X-Title"] = "Minky Desktop Cat";
+            }
+
+            string respBody;
+            int code = HttpPostJson(url, bodyJson, headers, out respBody);
+            httpStatus = code;
+            if (code < 200 || code >= 300 || string.IsNullOrEmpty(respBody)) return null;
+
+            string outText = ExtractOpenAiText(jss, respBody);
+            if (string.IsNullOrEmpty(outText)) return null;
+            return ParseModelJson(outText, providerName);
+        }
+
+        private static string ExtractOpenAiText(JavaScriptSerializer jss, string respJson)
+        {
+            try
+            {
+                Dictionary<string, object> root = jss.DeserializeObject(respJson) as Dictionary<string, object>;
+                if (root == null) return "";
+                object choicesObj;
+                if (!root.TryGetValue("choices", out choicesObj)) return "";
+                object[] choices = AsObjectArray(choicesObj);
+                if (choices == null || choices.Length == 0) return "";
+                Dictionary<string, object> ch0 = choices[0] as Dictionary<string, object>;
+                if (ch0 == null) return "";
+                object msgObj;
+                if (!ch0.TryGetValue("message", out msgObj)) return "";
+                Dictionary<string, object> msg = msgObj as Dictionary<string, object>;
+                if (msg == null) return "";
+                return GetDictString(msg, "content");
+            }
+            catch { return ""; }
+        }
+
+        private static string CallGroqTranscribe(string apiKey, string sttModel, byte[] wavBytes, out int httpStatus)
+        {
+            httpStatus = 0;
+            try
+            {
+                string boundary = "----MinkyBoundary" + DateTime.UtcNow.Ticks.ToString("x", CultureInfo.InvariantCulture);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.groq.com/openai/v1/audio/transcriptions");
+                req.Method = "POST";
+                req.Timeout = HttpTimeoutMs;
+                req.ReadWriteTimeout = HttpTimeoutMs;
+                req.ContentType = "multipart/form-data; boundary=" + boundary;
+                req.Headers["Authorization"] = "Bearer " + apiKey;
+
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    WriteMultipartText(ms, boundary, "model", sttModel);
+                    WriteMultipartFile(ms, boundary, "file", "question.wav", "audio/wav", wavBytes);
+                    byte[] trailer = Encoding.ASCII.GetBytes("--" + boundary + "--\r\n");
+                    ms.Write(trailer, 0, trailer.Length);
+                    byte[] body = ms.ToArray();
+                    req.ContentLength = body.Length;
+                    using (Stream rs = req.GetRequestStream())
+                        rs.Write(body, 0, body.Length);
+                }
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    httpStatus = (int)resp.StatusCode;
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string text = sr.ReadToEnd();
+                        JavaScriptSerializer jss = new JavaScriptSerializer();
+                        Dictionary<string, object> root = jss.DeserializeObject(text) as Dictionary<string, object>;
+                        return CleanPlainText(GetDictString(root, "text"));
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse er = wex.Response as HttpWebResponse;
+                if (er != null) httpStatus = (int)er.StatusCode;
+                return "";
+            }
+            catch { return ""; }
+        }
+
+        private static void WriteMultipartText(Stream ms, string boundary, string name, string value)
+        {
+            string head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n";
+            byte[] bytes = Encoding.UTF8.GetBytes(head);
+            ms.Write(bytes, 0, bytes.Length);
+        }
+
+        private static void WriteMultipartFile(Stream ms, string boundary, string name, string filename, string contentType, byte[] data)
+        {
+            string head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + contentType + "\r\n\r\n";
+            byte[] hBytes = Encoding.UTF8.GetBytes(head);
+            ms.Write(hBytes, 0, hBytes.Length);
+            ms.Write(data, 0, data.Length);
+            byte[] nl = Encoding.ASCII.GetBytes("\r\n");
+            ms.Write(nl, 0, nl.Length);
+        }
+
+        private static int HttpPostJson(string url, string jsonBody, Dictionary<string, string> headers, out string responseText)
+        {
+            responseText = "";
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Timeout = HttpTimeoutMs;
+                req.ReadWriteTimeout = HttpTimeoutMs;
+                if (headers != null)
+                {
+                    foreach (KeyValuePair<string, string> kv in headers)
+                        req.Headers[kv.Key] = kv.Value;
+                }
+                byte[] bytes = Encoding.UTF8.GetBytes(jsonBody);
+                req.ContentLength = bytes.Length;
+                using (Stream rs = req.GetRequestStream())
+                    rs.Write(bytes, 0, bytes.Length);
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        responseText = sr.ReadToEnd();
+                    return (int)resp.StatusCode;
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse er = wex.Response as HttpWebResponse;
+                if (er != null)
+                {
+                    try
+                    {
+                        using (StreamReader sr = new StreamReader(er.GetResponseStream(), Encoding.UTF8))
+                            responseText = sr.ReadToEnd();
+                    }
+                    catch { }
+                    return (int)er.StatusCode;
+                }
+                return 0;
+            }
+            catch { return 0; }
+        }
+
+        private static object[] AsObjectArray(object o)
+        {
+            object[] arr = o as object[];
+            if (arr != null) return arr;
+            ArrayList list = o as ArrayList;
+            if (list != null) return list.ToArray();
+            return null;
+        }
+    }
+
+    internal class AskMinkyForm : Form
+    {
+        private readonly Action<string, bool> onSubmit;
+        private readonly Action onClear;
+        private readonly Action onOpenSettings;
+        private readonly Action onCloseCancel;
+        private readonly TextBox txtInput;
+        private readonly Button btnSend;
+        private readonly Button btnClear;
+        private readonly Button btnSettings;
+        private readonly Button btnClose;
+        private readonly TextBox txtDetail;
+        private bool isBusy = false;
+
+        public AskMinkyForm(Action<string, bool> submitCallback, Action clearCallback, Action settingsCallback, Action closeCancelCallback)
+        {
+            onSubmit = submitCallback;
+            onClear = clearCallback;
+            onOpenSettings = settingsCallback;
+            onCloseCancel = closeCancelCallback;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Color.FromArgb(255, 250, 242);
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            ClientSize = new Size(340, 74);
+            KeyPreview = true;
+            DoubleBuffered = true;
+
+            Label lblTitle = new Label();
+            lblTitle.Text = "Ask Minky\u2026";
+            lblTitle.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            lblTitle.ForeColor = Color.FromArgb(164, 86, 30);
+            lblTitle.Location = new Point(12, 7);
+            lblTitle.AutoSize = true;
+            Controls.Add(lblTitle);
+
+            btnClose = new Button();
+            btnClose.Text = "\u00D7";
+            btnClose.FlatStyle = FlatStyle.Flat;
+            btnClose.FlatAppearance.BorderSize = 0;
+            btnClose.ForeColor = Color.FromArgb(128, 86, 54);
+            btnClose.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            btnClose.Size = new Size(22, 20);
+            btnClose.Location = new Point(310, 4);
+            btnClose.TabStop = false;
+            btnClose.Click += delegate
+            {
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+            };
+            Controls.Add(btnClose);
+
+            btnClear = new Button();
+            btnClear.Text = "Clear";
+            btnClear.FlatStyle = FlatStyle.Flat;
+            btnClear.FlatAppearance.BorderColor = Color.FromArgb(236, 174, 114);
+            btnClear.BackColor = Color.FromArgb(255, 244, 228);
+            btnClear.ForeColor = Color.FromArgb(88, 52, 28);
+            btnClear.Font = new Font("Segoe UI", 7.5f, FontStyle.Regular);
+            btnClear.Size = new Size(42, 20);
+            btnClear.Location = new Point(214, 5);
+            btnClear.TabStop = false;
+            btnClear.Click += delegate
+            {
+                txtDetail.Visible = false;
+                txtDetail.Text = "";
+                ClientSize = new Size(340, 74);
+                UpdateRoundedRegion();
+                if (onClear != null) onClear();
+            };
+            Controls.Add(btnClear);
+
+            btnSettings = new Button();
+            btnSettings.Text = "Keys";
+            btnSettings.FlatStyle = FlatStyle.Flat;
+            btnSettings.FlatAppearance.BorderColor = Color.FromArgb(236, 174, 114);
+            btnSettings.BackColor = Color.FromArgb(255, 244, 228);
+            btnSettings.ForeColor = Color.FromArgb(88, 52, 28);
+            btnSettings.Font = new Font("Segoe UI", 7.5f, FontStyle.Regular);
+            btnSettings.Size = new Size(42, 20);
+            btnSettings.Location = new Point(260, 5);
+            btnSettings.TabStop = false;
+            btnSettings.Click += delegate
+            {
+                if (onOpenSettings != null) onOpenSettings();
+            };
+            Controls.Add(btnSettings);
+
+            txtInput = new TextBox();
+            txtInput.Location = new Point(12, 32);
+            txtInput.Size = new Size(256, 25);
+            txtInput.BorderStyle = BorderStyle.FixedSingle;
+            txtInput.BackColor = Color.White;
+            txtInput.ForeColor = Color.FromArgb(52, 32, 18);
+            txtInput.KeyDown += OnInputKeyDown;
+            Controls.Add(txtInput);
+
+            btnSend = new Button();
+            btnSend.Text = "Send";
+            btnSend.FlatStyle = FlatStyle.Flat;
+            btnSend.FlatAppearance.BorderColor = Color.FromArgb(236, 138, 56);
+            btnSend.BackColor = Color.FromArgb(245, 152, 68);
+            btnSend.ForeColor = Color.White;
+            btnSend.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            btnSend.Size = new Size(54, 24);
+            btnSend.Location = new Point(274, 32);
+            btnSend.Click += delegate { SubmitCurrent(); };
+            Controls.Add(btnSend);
+
+            txtDetail = new TextBox();
+            txtDetail.Location = new Point(12, 64);
+            txtDetail.Size = new Size(316, 86);
+            txtDetail.Multiline = true;
+            txtDetail.ReadOnly = true;
+            txtDetail.ScrollBars = ScrollBars.Vertical;
+            txtDetail.BorderStyle = BorderStyle.FixedSingle;
+            txtDetail.BackColor = Color.FromArgb(255, 253, 248);
+            txtDetail.ForeColor = Color.FromArgb(56, 32, 18);
+            txtDetail.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+            txtDetail.Visible = false;
+            Controls.Add(txtDetail);
+
+            UpdateRoundedRegion();
+        }
+
+        private void UpdateRoundedRegion()
+        {
+            using (GraphicsPath path = CreateRoundedPath(new Rectangle(0, 0, Width, Height), 12))
+            {
+                if (Region != null) Region.Dispose();
+                Region = new Region(path);
+            }
+        }
+
+        private static GraphicsPath CreateRoundedPath(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = CreateRoundedPath(new Rectangle(1, 1, Width - 3, Height - 3), 12))
+            using (Pen bd = new Pen(Color.FromArgb(236, 138, 56), 1.6f))
+            {
+                e.Graphics.DrawPath(bd, path);
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private void OnInputKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                SubmitCurrent();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (onCloseCancel != null) onCloseCancel();
+                Hide();
+            }
+        }
+
+        private void SubmitCurrent()
+        {
+            if (isBusy) return;
+            string text = txtInput.Text.Trim();
+            if (text.Length == 0) return;
+            txtInput.Text = "";
+            txtDetail.Visible = false;
+            txtDetail.Text = "";
+            ClientSize = new Size(340, 74);
+            UpdateRoundedRegion();
+            if (onSubmit != null) onSubmit(text, true);
+        }
+
+        public void SetBusy(bool busy)
+        {
+            isBusy = busy;
+            btnSend.Enabled = !busy;
+            btnSend.Text = busy ? "..." : "Send";
+        }
+
+        public void ShowDetailText(string detail)
+        {
+            if (string.IsNullOrEmpty(detail))
+            {
+                txtDetail.Visible = false;
+                ClientSize = new Size(340, 74);
+                UpdateRoundedRegion();
+                return;
+            }
+            txtDetail.Text = detail;
+            txtDetail.Visible = true;
+            ClientSize = new Size(340, 162);
+            UpdateRoundedRegion();
+        }
+
+        public void PositionNearAndFocus(float catX, float catY, float scale, Rectangle wa)
+        {
+            int x = (int)Math.Round(catX - Width * 0.5f);
+            int y = (int)Math.Round(catY - 76f * scale - Height - 14f);
+            if (y < wa.Top + 10)
+                y = Math.Min(wa.Bottom - Height - 10, (int)Math.Round(catY + 12f));
+            if (x < wa.Left + 10) x = wa.Left + 10;
+            if (x > wa.Right - Width - 10) x = wa.Right - Width - 10;
+            if (y > wa.Bottom - Height - 10) y = wa.Bottom - Height - 10;
+            Location = new Point(x, y);
+            Show();
+            BringToFront();
+            Activate();
+            txtInput.Focus();
+            txtInput.SelectAll();
+        }
+    }
+
+    internal class VoiceRecorder : IDisposable
+    {
+        private const string Alias = "minkyrec";
+        private bool isRecording = false;
+        private readonly object syncLock = new object();
+
+        public bool IsRecording
+        {
+            get { lock (syncLock) { return isRecording; } }
+        }
+
+        public int LastErrorCode = 0;
+
+        public bool StartRecording()
+        {
+            lock (syncLock)
+            {
+                AbortInternal();
+                LastErrorCode = 0;
+                try
+                {
+                    // Attempt 1: explicit complete 16kHz 16-bit mono PCM WAVEFORMATEX
+                    if (TryOpenAndRecord(true))
+                        return true;
+
+                    // Attempt 2: fall back cleanly to Windows default waveaudio format if driver rejected 16kHz PCM on record
+                    AbortInternal();
+                    if (TryOpenAndRecord(false))
+                        return true;
+
+                    AbortInternal();
+                    return false;
+                }
+                catch
+                {
+                    AbortInternal();
+                    return false;
+                }
+            }
+        }
+
+        private bool TryOpenAndRecord(bool explicit16kPcm)
+        {
+            int rc = NativeMethods.mciSendString("open new type waveaudio alias " + Alias, null, 0, IntPtr.Zero);
+            if (rc != 0)
+            {
+                LastErrorCode = rc;
+                return false;
+            }
+            if (explicit16kPcm)
+            {
+                // Note: some Windows MCI drivers return rc=282 on bytespersec after auto-computing it;
+                // rely on 'record' return code below to decide whether to fall back to default waveaudio format.
+                NativeMethods.mciSendString("set " + Alias + " format tag pcm", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " alignment 2", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " bitspersample 16", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " channels 1", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " samplespersec 16000", null, 0, IntPtr.Zero);
+                NativeMethods.mciSendString("set " + Alias + " bytespersec 32000", null, 0, IntPtr.Zero);
+            }
+            NativeMethods.mciSendString("set " + Alias + " time format ms", null, 0, IntPtr.Zero);
+            rc = NativeMethods.mciSendString("record " + Alias, null, 0, IntPtr.Zero);
+            if (rc != 0)
+            {
+                LastErrorCode = rc;
+                return false;
+            }
+            isRecording = true;
+            LastErrorCode = 0;
+            return true;
+        }
+
+        public bool TryGetLevel(out int level)
+        {
+            level = 0;
+            lock (syncLock)
+            {
+                if (!isRecording) return false;
+                try
+                {
+                    StringBuilder sb = new StringBuilder(64);
+                    int rc = NativeMethods.mciSendString("status " + Alias + " level", sb, sb.Capacity, IntPtr.Zero);
+                    if (rc != 0) return false;
+                    int parsed;
+                    if (int.TryParse(sb.ToString().Trim(), out parsed))
+                    {
+                        level = parsed;
+                        return true;
+                    }
+                }
+                catch { }
+                return false;
+            }
+        }
+
+        public bool StopAndSave(string outputPath)
+        {
+            lock (syncLock)
+            {
+                if (!isRecording) return false;
+                isRecording = false;
+                try
+                {
+                    NativeMethods.mciSendString("stop " + Alias, null, 0, IntPtr.Zero);
+                    string saveCmd = "save " + Alias + " \"" + outputPath + "\"";
+                    int rc = NativeMethods.mciSendString(saveCmd, null, 0, IntPtr.Zero);
+                    NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero);
+                    if (rc != 0 || !File.Exists(outputPath)) return false;
+                    FileInfo fi = new FileInfo(outputPath);
+                    return fi.Length > 1000;
+                }
+                catch
+                {
+                    try { NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero); } catch { }
+                    return false;
+                }
+            }
+        }
+
+        public void Abort()
+        {
+            lock (syncLock)
+            {
+                AbortInternal();
+            }
+        }
+
+        private void AbortInternal()
+        {
+            try { NativeMethods.mciSendString("stop " + Alias, null, 0, IntPtr.Zero); } catch { }
+            try { NativeMethods.mciSendString("close " + Alias, null, 0, IntPtr.Zero); } catch { }
+            isRecording = false;
+        }
+
+        public void Dispose()
+        {
+            Abort();
+        }
+    }
+
+    internal class OneCoreVoiceHelper : IDisposable
+    {
+        private const string OneCoreVoicesKey = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices";
+        private const int SVSFlagsAsync = 1;
+        private const int SVSFPurgeBeforeSpeak = 2;
+        private const int SVSFIsNotXML = 16;
+
+        private readonly object sync = new object();
+        private object spVoice;
+        private object enToken;
+        private int isSpeakingFlag = 0;
+        private volatile bool cancelRequested = false;
+
+        public string ActiveEnVoiceName { get; private set; }
+        public int Rate = 0;      // SAPI range: -10 (slow) to +10 (fast)
+        public int Volume = 85;   // 0 to 100
+
+        public bool IsAvailable
+        {
+            get { return spVoice != null && enToken != null; }
+        }
+
+        public OneCoreVoiceHelper(string primaryEnName, string fallbackEnName)
+        {
+            ActiveEnVoiceName = "";
+            Initialize(primaryEnName, fallbackEnName);
+        }
+
+        private void Initialize(string primaryEnName, string fallbackEnName)
+        {
+            object cat = null;
+            object tokens = null;
+            try
+            {
+                Type voiceType = Type.GetTypeFromProgID("SAPI.SpVoice");
+                Type catType = Type.GetTypeFromProgID("SAPI.SpObjectTokenCategory");
+                if (voiceType == null || catType == null) return;
+
+                cat = Activator.CreateInstance(catType);
+                catType.InvokeMember(
+                    "SetId",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    cat,
+                    new object[] { OneCoreVoicesKey, false });
+
+                tokens = catType.InvokeMember(
+                    "EnumerateTokens",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    cat,
+                    new object[] { "", "" });
+
+                int count = Convert.ToInt32(
+                    tokens.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, tokens, null));
+
+                int bestScore = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    object token = null;
+                    bool kept = false;
+                    try
+                    {
+                        token = tokens.GetType().InvokeMember(
+                            "Item",
+                            BindingFlags.InvokeMethod,
+                            null,
+                            tokens,
+                            new object[] { i });
+
+                        string name = GetTokenAttr(token, "Name");
+                        string lang = GetTokenAttr(token, "Language");
+
+                        // Skip Hindi voices completely; pick Indian English Male (Ravi) first, then Zira, then any en-IN/en-US.
+                        int score = 0;
+                        if (!string.IsNullOrEmpty(primaryEnName) && name.IndexOf(primaryEnName, StringComparison.OrdinalIgnoreCase) >= 0)
+                            score = 40;
+                        else if (!string.IsNullOrEmpty(fallbackEnName) && name.IndexOf(fallbackEnName, StringComparison.OrdinalIgnoreCase) >= 0)
+                            score = 30;
+                        else if (name.IndexOf("Heera", StringComparison.OrdinalIgnoreCase) >= 0 || lang.IndexOf("4009", StringComparison.OrdinalIgnoreCase) >= 0)
+                            score = 20;
+                        else if (lang.Equals("409", StringComparison.OrdinalIgnoreCase) || lang.Equals("0409", StringComparison.OrdinalIgnoreCase))
+                            score = 10;
+
+                        if (score > bestScore)
+                        {
+                            ReleaseCom(enToken);
+                            enToken = token;
+                            ActiveEnVoiceName = name;
+                            bestScore = score;
+                            kept = true;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (!kept) ReleaseCom(token);
+                    }
+                }
+
+                if (enToken != null)
+                {
+                    spVoice = Activator.CreateInstance(voiceType);
+                }
+            }
+            catch
+            {
+                Dispose();
+            }
+            finally
+            {
+                ReleaseCom(tokens);
+                ReleaseCom(cat);
+            }
+        }
+
+        public bool SpeakAsync(string text, Action onFinished)
+        {
+            if (!IsAvailable || string.IsNullOrEmpty(text)) return false;
+
+            if (Interlocked.CompareExchange(ref isSpeakingFlag, 1, 0) != 0)
+            {
+                Stop();
+                Thread.Sleep(60);
+            }
+
+            cancelRequested = false;
+            try
+            {
+                lock (sync)
+                {
+                    if (spVoice == null || enToken == null)
+                    {
+                        Interlocked.Exchange(ref isSpeakingFlag, 0);
+                        return false;
+                    }
+                    Type vt = spVoice.GetType();
+                    // COM SAPI.SpVoice.Voice requires PutRefDispProperty ALONE (combining with SetProperty throws ArgumentException!)
+                    vt.InvokeMember("Voice", BindingFlags.PutRefDispProperty, null, spVoice, new object[] { enToken });
+                    vt.InvokeMember("Rate", BindingFlags.SetProperty, null, spVoice, new object[] { Rate });
+                    vt.InvokeMember("Volume", BindingFlags.SetProperty, null, spVoice, new object[] { Volume });
+                    vt.InvokeMember("Speak", BindingFlags.InvokeMethod, null, spVoice,
+                        new object[] { text, SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsNotXML });
+                }
+
+                ThreadPool.QueueUserWorkItem(delegate(object state)
+                {
+                    try
+                    {
+                        DateTime startUtc = DateTime.UtcNow;
+                        Thread.Sleep(120);
+                        while (!cancelRequested && (DateTime.UtcNow - startUtc).TotalMilliseconds < 15000)
+                        {
+                            int runState = 1;
+                            object status = null;
+                            try
+                            {
+                                lock (sync)
+                                {
+                                    if (spVoice == null) break;
+                                    status = spVoice.GetType().InvokeMember(
+                                        "Status", BindingFlags.GetProperty, null, spVoice, null);
+                                }
+                                if (status != null)
+                                {
+                                    runState = Convert.ToInt32(
+                                        status.GetType().InvokeMember(
+                                            "RunningState", BindingFlags.GetProperty, null, status, null));
+                                }
+                            }
+                            catch
+                            {
+                                break;
+                            }
+                            finally
+                            {
+                                ReleaseCom(status);
+                            }
+
+                            if (runState == 1) break; // SRSEDone
+                            Thread.Sleep(80);
+                        }
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref isSpeakingFlag, 0);
+                        if (onFinished != null) onFinished();
+                    }
+                });
+
+                return true;
+            }
+            catch
+            {
+                Interlocked.Exchange(ref isSpeakingFlag, 0);
+                return false;
+            }
+        }
+
+        public void Stop()
+        {
+            cancelRequested = true;
+            try
+            {
+                lock (sync)
+                {
+                    if (spVoice != null)
+                    {
+                        spVoice.GetType().InvokeMember(
+                            "Speak",
+                            BindingFlags.InvokeMethod,
+                            null,
+                            spVoice,
+                            new object[] { "", SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsNotXML });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static string GetTokenAttr(object token, string attrName)
+        {
+            if (token == null) return "";
+            try
+            {
+                object val = token.GetType().InvokeMember(
+                    "GetAttribute", BindingFlags.InvokeMethod, null, token, new object[] { attrName });
+                return val != null ? val.ToString() : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            if (obj == null) return;
+            try
+            {
+                if (Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            lock (sync)
+            {
+                ReleaseCom(enToken); enToken = null;
+                ReleaseCom(spVoice); spVoice = null;
+            }
+        }
+    }
+
     internal class VoiceWakeHelper : IDisposable
     {
         private readonly Control marshalControl;
@@ -1273,13 +2955,18 @@ namespace MinkyDesktopCat
         private SpeechRecognitionEngine recognizer;
         private bool isRunning = false;
         private bool isPaused = false;
+        private bool wantListening = false;
+        private bool engineActive = false;
         private bool disposed = false;
+        private string activeCulture = "default";
         private DateTime lastTriggerUtc = DateTime.MinValue;
+        private DateTime lastRestartUtc = DateTime.MinValue;
         private readonly object syncLock = new object();
 
         public string StatusText = "Off";
         public string LastHeardPhrase = "";
         public float LastConfidence = 0f;
+        public int LiveAudioLevel = 0;
 
         public VoiceWakeHelper(Control owner, Action<string, float> callback)
         {
@@ -1315,41 +3002,69 @@ namespace MinkyDesktopCat
             lock (syncLock)
             {
                 if (disposed) return;
-                if (isRunning)
+                wantListening = true;
+                isPaused = false;
+                if (isRunning && engineActive && recognizer != null)
                 {
-                    if (isPaused) ResumeInternal();
+                    StatusText = "Listening (" + activeCulture + ")";
                     return;
                 }
-                try
-                {
-                    RecognizerInfo info = PickRecognizer();
-                    if (info == null)
-                    {
-                        StatusText = "Recognizer unavailable (Alt+M only)";
-                        return;
-                    }
-                    SpeechRecognitionEngine eng = new SpeechRecognitionEngine(info);
-                    Choices phrases = new Choices();
-                    phrases.Add(new string[] { "Minky", "Hey Minky", "Hi Minky", "Hello Minky" });
-                    GrammarBuilder gb = new GrammarBuilder();
-                    gb.Culture = info.Culture;
-                    gb.Append(phrases);
-                    Grammar grammar = new Grammar(gb);
-                    eng.LoadGrammar(grammar);
-                    eng.SpeechRecognized += OnSpeechRecognized;
-                    eng.SetInputToDefaultAudioDevice();
-                    eng.RecognizeAsync(RecognizeMode.Multiple);
+                CreateAndStartRecognizerLocked();
+            }
+        }
 
-                    recognizer = eng;
-                    isRunning = true;
-                    isPaused = false;
-                    StatusText = "Listening (" + (info.Culture != null ? info.Culture.Name : "default") + ")";
-                }
-                catch
+        private void CreateAndStartRecognizerLocked()
+        {
+            if (disposed) return;
+            CleanupRecognizer();
+            lastRestartUtc = DateTime.UtcNow;
+            try
+            {
+                RecognizerInfo info = PickRecognizer();
+                if (info == null)
                 {
-                    CleanupRecognizer();
-                    StatusText = "No mic / Alt+M only";
+                    isRunning = false;
+                    engineActive = false;
+                    StatusText = "Recognizer unavailable (Alt+M only)";
+                    return;
                 }
+                SpeechRecognitionEngine eng = new SpeechRecognitionEngine(info);
+                Choices phrases = new Choices();
+                phrases.Add(new string[]
+                {
+                    "Minky", "Minki", "Minkey",
+                    "Hey Minky", "Hey Minki", "Hey Minkey",
+                    "Hi Minky", "Hi Minki",
+                    "Hello Minky", "Okay Minky", "Wake up Minky"
+                });
+                GrammarBuilder gb = new GrammarBuilder();
+                gb.Culture = info.Culture;
+                gb.Append(phrases);
+                Grammar grammar = new Grammar(gb);
+                eng.LoadGrammar(grammar);
+                eng.InitialSilenceTimeout = TimeSpan.Zero;
+                eng.BabbleTimeout = TimeSpan.Zero;
+                eng.EndSilenceTimeout = TimeSpan.FromSeconds(0.45);
+                eng.SpeechRecognized += OnSpeechRecognized;
+                eng.SpeechRecognitionRejected += OnSpeechRejected;
+                eng.AudioLevelUpdated += OnAudioLevelUpdated;
+                eng.RecognizeCompleted += OnRecognizeCompleted;
+                eng.SetInputToDefaultAudioDevice();
+                eng.RecognizeAsync(RecognizeMode.Multiple);
+
+                recognizer = eng;
+                activeCulture = (info.Culture != null) ? info.Culture.Name : "default";
+                isRunning = true;
+                isPaused = false;
+                engineActive = true;
+                StatusText = "Listening (" + activeCulture + ")";
+            }
+            catch
+            {
+                CleanupRecognizer();
+                isRunning = false;
+                engineActive = false;
+                StatusText = "No mic / retrying";
             }
         }
 
@@ -1357,9 +3072,11 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                CleanupRecognizer();
-                isRunning = false;
+                wantListening = false;
                 isPaused = false;
+                isRunning = false;
+                engineActive = false;
+                CleanupRecognizer();
                 StatusText = "Off";
             }
         }
@@ -1368,14 +3085,13 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                if (!isRunning || isPaused || recognizer == null) return;
-                try
+                if (disposed) return;
+                isPaused = true;
+                if (recognizer != null && engineActive)
                 {
-                    recognizer.RecognizeAsyncCancel();
-                    isPaused = true;
-                    StatusText = "Paused";
+                    try { recognizer.RecognizeAsyncCancel(); } catch { }
                 }
-                catch { }
+                StatusText = "Paused";
             }
         }
 
@@ -1383,27 +3099,78 @@ namespace MinkyDesktopCat
         {
             lock (syncLock)
             {
-                if (!isRunning || !isPaused || disposed) return;
-                ResumeInternal();
+                if (disposed || !wantListening) return;
+                isPaused = false;
+                if (recognizer != null && engineActive)
+                {
+                    StatusText = "Listening (" + activeCulture + ")";
+                    return;
+                }
+                // Wait for async cancel to finish cleanly via OnRecognizeCompleted, or restart right away if stopped
+                if (recognizer != null && !engineActive)
+                {
+                    try
+                    {
+                        recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                        engineActive = true;
+                        isRunning = true;
+                        StatusText = "Listening (" + activeCulture + ")";
+                        return;
+                    }
+                    catch
+                    {
+                        CreateAndStartRecognizerLocked();
+                        return;
+                    }
+                }
+                CreateAndStartRecognizerLocked();
             }
         }
 
-        private void ResumeInternal()
+        public void EnsureListening()
         {
-            if (recognizer == null) return;
-            try
+            lock (syncLock)
             {
-                recognizer.RecognizeAsync(RecognizeMode.Multiple);
-                isPaused = false;
-                StatusText = "Listening (" + (recognizer.RecognizerInfo.Culture != null ? recognizer.RecognizerInfo.Culture.Name : "default") + ")";
+                if (disposed || !wantListening || isPaused) return;
+                if (recognizer != null && engineActive) return;
+                if ((DateTime.UtcNow - lastRestartUtc).TotalSeconds < 1.5) return;
+                CreateAndStartRecognizerLocked();
             }
-            catch
+        }
+
+        private void OnAudioLevelUpdated(object sender, AudioLevelUpdatedEventArgs e)
+        {
+            if (e != null) LiveAudioLevel = e.AudioLevel;
+        }
+
+        private void OnRecognizeCompleted(object sender, RecognizeCompletedEventArgs e)
+        {
+            lock (syncLock)
             {
-                CleanupRecognizer();
-                isRunning = false;
-                isPaused = false;
-                StatusText = "No mic / Alt+M only";
+                if (!object.ReferenceEquals(sender, recognizer)) return;
+                engineActive = false;
+                if (disposed || !wantListening || isPaused) return;
+                // Auto-restart seamlessly if recognition ever stopped unexpectedly while always-on!
+                try
+                {
+                    recognizer.RecognizeAsync(RecognizeMode.Multiple);
+                    engineActive = true;
+                    isRunning = true;
+                    StatusText = "Listening (" + activeCulture + ")";
+                }
+                catch
+                {
+                    if ((DateTime.UtcNow - lastRestartUtc).TotalSeconds >= 1.5)
+                        CreateAndStartRecognizerLocked();
+                }
             }
+        }
+
+        private void OnSpeechRejected(object sender, SpeechRecognitionRejectedEventArgs e)
+        {
+            if (e == null || e.Result == null) return;
+            LastHeardPhrase = "(missed: " + e.Result.Text + ")";
+            LastConfidence = e.Result.Confidence;
         }
 
         private void OnSpeechRecognized(object sender, SpeechRecognizedEventArgs e)
@@ -1413,17 +3180,21 @@ namespace MinkyDesktopCat
             float conf = e.Result.Confidence;
             if (string.IsNullOrEmpty(text)) return;
 
-            string norm = text.Trim().ToLowerInvariant();
-            bool isSingleWord = (norm == "minky");
-            float threshold = isSingleWord ? 0.58f : 0.45f;
-            if (conf < threshold) return;
-
-            DateTime now = DateTime.UtcNow;
-            if ((now - lastTriggerUtc).TotalSeconds < 2.5) return;
-            lastTriggerUtc = now;
-
             LastHeardPhrase = text;
             LastConfidence = conf;
+
+            string norm = text.Trim().ToLowerInvariant();
+            bool isSingleWord = (norm == "minky" || norm == "minki" || norm == "minkey");
+            float threshold = isSingleWord ? 0.38f : 0.30f;
+            if (conf < threshold)
+            {
+                LastHeardPhrase = text + " (low)";
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastTriggerUtc).TotalSeconds < 2.2) return;
+            lastTriggerUtc = now;
 
             if (marshalControl != null && !marshalControl.IsDisposed && marshalControl.IsHandleCreated)
             {
@@ -1445,7 +3216,11 @@ namespace MinkyDesktopCat
             {
                 SpeechRecognitionEngine eng = recognizer;
                 recognizer = null;
+                engineActive = false;
                 try { eng.SpeechRecognized -= OnSpeechRecognized; } catch { }
+                try { eng.SpeechRecognitionRejected -= OnSpeechRejected; } catch { }
+                try { eng.AudioLevelUpdated -= OnAudioLevelUpdated; } catch { }
+                try { eng.RecognizeCompleted -= OnRecognizeCompleted; } catch { }
                 try { eng.RecognizeAsyncCancel(); } catch { }
                 try { eng.Dispose(); } catch { }
             }
@@ -1457,9 +3232,10 @@ namespace MinkyDesktopCat
             {
                 if (disposed) return;
                 disposed = true;
+                wantListening = false;
+                isPaused = true;
                 CleanupRecognizer();
                 isRunning = false;
-                isPaused = false;
             }
         }
     }
@@ -2143,7 +3919,7 @@ namespace MinkyDesktopCat
             {
                 sf.Alignment = StringAlignment.Near;
                 sf.LineAlignment = StringAlignment.Center;
-                SizeF textSz = hasText ? g.MeasureString(AgentBubbleText, bf, (int)Math.Round(220f * dpiScale), sf) : SizeF.Empty;
+                SizeF textSz = hasText ? g.MeasureString(AgentBubbleText, bf, (int)Math.Round(250f * dpiScale), sf) : SizeF.Empty;
                 int tw = hasText ? (int)Math.Ceiling(textSz.Width) : 0;
                 int th = hasText ? (int)Math.Ceiling(textSz.Height) : 0;
                 int contentW = tw + gap + iconSize;
@@ -2432,12 +4208,29 @@ namespace MinkyDesktopCat
         private readonly DesktopIconHelper iconHelper = new DesktopIconHelper();
         private readonly SystemStatsHelper statsHelper = new SystemStatsHelper();
         private VoiceWakeHelper voiceWake;
+        private readonly OneCoreVoiceHelper oneCoreVoice = new OneCoreVoiceHelper("Ravi", "Zira");
+        private float voiceWatchdogTimer = 2.0f;
         private SpeechSynthesizer speechSynth;
         private bool isTtsSpeaking = false;
         private float ttsResumeDelay = 0f;
         private int wakePreviewCounter = 0;
-        private const int WakeHotKeyId = 0x4D4B; // Alt+M global hotkey
+        private readonly AiRouter aiRouter = new AiRouter();
+        private readonly VoiceRecorder voiceRecorder = new VoiceRecorder();
+        private AskMinkyForm askForm;
+        private bool isAiTurnActive = false;
+        private bool waitingForRecHandoff = false;
+        private bool isRecordingVoiceQuestion = false;
+        private float recHandoffTimer = 0f;
+        private float recElapsed = 0f;
+        private float recSilenceTimer = 0f;
+        private float recPollTimer = 0f;
+        private bool recSawSpeech = false;
+        private bool recLevelSupported = true;
+        private string recTempWavPath = "";
+        private const int WakeHotKeyId = 1; // Alt+M global hotkey
+        private const int ChatHotKeyId = 2; // Ctrl+Alt+M global hotkey
         private bool hotKeyRegistered = false;
+        private bool chatHotKeyRegistered = false;
         private string wakeStatusNote = "";
         private readonly FxOverlay fx = new FxOverlay();
         private readonly Random rng = new Random();
@@ -2769,6 +4562,7 @@ namespace MinkyDesktopCat
             if (isDragging || state == CatState.Dragged) return true;
             if (state == CatState.Jump || state == CatState.Fall || state == CatState.Startled) return true;
             if (state == CatState.PounceCursor || state == CatState.GrabCursorRun || state == CatState.ParkourTraverse || state == CatState.WaveHi) return true;
+            if (isAiTurnActive || (fx != null && (fx.AgentBubbleAlpha > 0.02f || fx.AgentBubbleTimer > 0f))) return true;
             if (state == CatState.Climb && (climbSubPhase == 3 || climbSubPhase == 4 || climbSubPhase == 5 || climbSubPhase == 6)) return true;
             return false;
         }
@@ -2847,6 +4641,7 @@ namespace MinkyDesktopCat
             trayMenu = new ContextMenuStrip();
 
             trayMenu.Items.Add("Call Minky Here", null, delegate { CallCatToCursor(); });
+            trayMenu.Items.Add("Ask Minky\u2026", null, delegate { OpenAskMinkyBox(); });
             trayMenu.Items.Add("Say Hi (Test Wave & Bubble)", null, delegate { TriggerWakeGreeting("tray"); });
             trayMenu.Items.Add("Hang on Active Window Edge", null, delegate { HangOnForegroundOrNearestWindow(); });
             trayMenu.Items.Add("Do Edge Parkour Loop", null, delegate { BeginEdgeParkourLoop(true); });
@@ -2903,6 +4698,10 @@ namespace MinkyDesktopCat
                 settings.Save();
             };
             trayMenu.Items.Add(miVoiceReply);
+
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("AI Settings\u2026", null, delegate { OpenAiSettingsDialog(); });
+            trayMenu.Items.Add(new ToolStripSeparator());
 
             miFullscreen = new ToolStripMenuItem("Pause in Fullscreen Apps");
             miFullscreen.Checked = settings.PauseInFullscreen;
@@ -3148,17 +4947,200 @@ namespace MinkyDesktopCat
                 hotKeyRegistered = NativeMethods.RegisterHotKey(Handle, WakeHotKeyId, NativeMethods.MOD_ALT, NativeMethods.VK_M);
             }
             catch { hotKeyRegistered = false; }
+            try
+            {
+                chatHotKeyRegistered = NativeMethods.RegisterHotKey(Handle, ChatHotKeyId, NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, NativeMethods.VK_M);
+            }
+            catch { chatHotKeyRegistered = false; }
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == WakeHotKeyId)
+            if (m.Msg == NativeMethods.WM_HOTKEY)
             {
-                if (!isPausedFullscreen)
-                    TriggerWakeGreeting("hotkey");
-                return;
+                int id = m.WParam.ToInt32();
+                if (id == WakeHotKeyId)
+                {
+                    if (!isPausedFullscreen)
+                        TriggerWakeGreeting("hotkey");
+                    return;
+                }
+                if (id == ChatHotKeyId)
+                {
+                    if (!isPausedFullscreen)
+                        OpenAskMinkyBox();
+                    return;
+                }
             }
             base.WndProc(ref m);
+        }
+
+        private void OpenAskMinkyBox()
+        {
+            if (roomHidden || state == CatState.Hidden)
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                float s = settings.Scale;
+                roomHidden = false;
+                clipActive = false;
+                currentRoomHwnd = IntPtr.Zero;
+                ridingHwnd = IntPtr.Zero;
+                catX = Clamp(catX, wa.Left + 80f * s, wa.Right - 80f * s);
+                catY = wa.Bottom;
+                SwitchState(CatState.Sit, 6f);
+            }
+            if (askForm == null || askForm.IsDisposed)
+            {
+                askForm = new AskMinkyForm(
+                    delegate(string q, bool fromTypedBox) { SubmitAiTextQuestion(q, fromTypedBox); },
+                    delegate { aiRouter.ClearHistory(); fx.ShowAgentBubble("Chat memory cleared!", 2.4f, false); },
+                    delegate { OpenAiSettingsDialog(); },
+                    delegate { StopOngoingTts(); });
+            }
+            askForm.PositionNearAndFocus(catX, catY, settings.Scale, Screen.PrimaryScreen.WorkingArea);
+        }
+
+        private void StopOngoingTts()
+        {
+            try { oneCoreVoice.Stop(); } catch { }
+            if (speechSynth != null)
+            {
+                try { speechSynth.SpeakAsyncCancelAll(); } catch { }
+            }
+            if (isTtsSpeaking)
+            {
+                isTtsSpeaking = false;
+                ttsResumeDelay = 0.35f;
+            }
+        }
+
+        private void SubmitAiTextQuestion(string question, bool fromTypedBox)
+        {
+            if (string.IsNullOrEmpty(question) || isAiTurnActive) return;
+            StopOngoingTts();
+
+            // 1. Check local zero-quota commands first!
+            AiResponse local = LocalCommandMatcher.TryMatch(question, statsHelper.CpuPercent, statsHelper.RamPercent);
+            if (local != null)
+            {
+                aiRouter.LastAiProvider = "local";
+                aiRouter.LastAiLatencyMs = 0;
+                HandleAiResponse(local, fromTypedBox);
+                return;
+            }
+
+            if (!settings.AiEnabled)
+            {
+                fx.ShowAgentBubble("Minky AI is turned off in AI Settings.", 3.5f, false);
+                return;
+            }
+
+            // 2. Route general question to AI fallback router (Gemini -> Groq -> OpenRouter)
+            isAiTurnActive = true;
+            if (askForm != null && !askForm.IsDisposed) askForm.SetBusy(true);
+            fx.ShowAgentBubble("Thinking\u2026", 14f, false);
+            happyBlinkTimer = 1.2f;
+            bool wantLong = fromTypedBox && LocalCommandMatcher.ShouldWantLongText(question);
+
+            aiRouter.AskTextAsync(settings, question, wantLong, statsHelper.CpuPercent, statsHelper.RamPercent, delegate(AiResponse res)
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isAiTurnActive = false;
+                            if (askForm != null && !askForm.IsDisposed) askForm.SetBusy(false);
+                            HandleAiResponse(res, fromTypedBox);
+                        }));
+                    }
+                    catch { isAiTurnActive = false; }
+                }
+                else
+                {
+                    isAiTurnActive = false;
+                }
+            });
+        }
+
+        private void HandleAiResponse(AiResponse res, bool fromTypedBox)
+        {
+            if (res == null) return;
+            string reply = AiRouter.CleanPlainText(res.Reply);
+            if (string.IsNullOrEmpty(reply)) reply = "Meow? I didn't catch that.";
+            float dur = Clamp(2.8f + reply.Length * 0.055f, 3.2f, 9.5f);
+            fx.ShowAgentBubble(reply, dur, false);
+
+            if (fromTypedBox && askForm != null && !askForm.IsDisposed && !string.IsNullOrEmpty(res.Detail))
+            {
+                askForm.ShowDetailText(res.Detail);
+                askForm.PositionNearAndFocus(catX, catY, settings.Scale, Screen.PrimaryScreen.WorkingArea);
+            }
+
+            if (res.Action == "mute")
+            {
+                StopOngoingTts();
+                settings.AiSpeakReplies = false;
+                settings.Save();
+                return;
+            }
+            if (res.Action == "unmute")
+            {
+                settings.AiSpeakReplies = true;
+                settings.Save();
+            }
+            if (res.Action == "clear_chat")
+            {
+                aiRouter.ClearHistory();
+            }
+
+            ExecuteAiAction(res.Action);
+
+            if (settings.AiSpeakReplies && res.Ok)
+                SpeakAgentReply(reply, true);
+            else if (res.Ok)
+                TrySpeak(CatVoiceKind.Trill, true);
+        }
+
+        private void ExecuteAiAction(string action)
+        {
+            if (string.IsNullOrEmpty(action) || action == "none" || action == "stats" || action == "clear_chat" || action == "mute" || action == "unmute")
+                return;
+            if (isDragging || state == CatState.Dragged) return;
+
+            if (action == "wave")
+            {
+                NativeMethods.POINT cp;
+                NativeMethods.GetCursorPos(out cp);
+                if (Math.Abs(cp.X - catX) > 20f * settings.Scale)
+                    RequestFacing(cp.X >= catX ? 1 : -1, false);
+                SwitchState(CatState.WaveHi, 2.4f);
+            }
+            else if (action == "nap") ForceNap();
+            else if (action == "zoomies") TriggerZoomies();
+            else if (action == "parkour") BeginEdgeParkourLoop(true);
+            else if (action == "steal_cursor") StealCursorNow();
+            else if (action == "hang") HangOnForegroundOrNearestWindow();
+            else if (action == "portal") TriggerEdgePortalNow();
+            else if (action == "yarn") TossYarnBall();
+            else if (action == "fish") DropFishTreat();
+            else if (action == "laser") StartLaserPlay();
+            else if (action == "tidy_icons")
+            {
+                int count = iconHelper.TidyUpIcons();
+                if (trayIcon != null)
+                    trayIcon.ShowBalloonTip(2000, "Minky", count > 0 ? ("Put " + count + " icon(s) back neatly!") : "No icons need tidying right now.", ToolTipIcon.Info);
+            }
+        }
+
+        private void OpenAiSettingsDialog()
+        {
+            using (AiSettingsForm dlg = new AiSettingsForm(settings))
+            {
+                dlg.Shown += delegate { dlg.Activate(); dlg.BringToFront(); };
+                dlg.ShowDialog();
+            }
         }
 
         private void InitSpeechSynthesizer()
@@ -3227,19 +5209,47 @@ namespace MinkyDesktopCat
             }
         }
 
-        private void SpeakAgentReply(string text)
+        private void SpeakAgentReply(string text, bool isAiReply)
         {
-            if (!settings.VoiceReplyEnabled || string.IsNullOrEmpty(text)) return;
+            bool allowed = isAiReply ? settings.AiSpeakReplies : settings.VoiceReplyEnabled;
+            if (!allowed || string.IsNullOrEmpty(text)) return;
+
+            if (voiceWake != null) voiceWake.Pause();
+            isTtsSpeaking = true;
+            ttsResumeDelay = 0f;
+
+            // Always English via OneCore: Indian English Male (Ravi) if installed, else Microsoft Zira!
+            bool started = oneCoreVoice.SpeakAsync(text, delegate
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isTtsSpeaking = false;
+                            ttsResumeDelay = 0.35f;
+                        }));
+                    }
+                    catch { isTtsSpeaking = false; }
+                }
+                else
+                {
+                    isTtsSpeaking = false;
+                }
+            });
+            if (started) return;
+
+            // Fallback to legacy System.Speech.Synthesis.SpeechSynthesizer
             if (speechSynth == null)
             {
+                isTtsSpeaking = false;
+                ttsResumeDelay = 0.35f;
                 TrySpeak(CatVoiceKind.Trill, true);
                 return;
             }
             try
             {
-                if (voiceWake != null) voiceWake.Pause();
-                isTtsSpeaking = true;
-                ttsResumeDelay = 0f;
                 speechSynth.SpeakAsyncCancelAll();
                 speechSynth.SpeakAsync(text);
             }
@@ -3255,6 +5265,15 @@ namespace MinkyDesktopCat
         private void TriggerWakeGreeting(string source)
         {
             if (isDragging || state == CatState.Dragged) return;
+
+            // Pressing Alt+M again while recording submits the clip immediately!
+            if (isRecordingVoiceQuestion && source == "hotkey")
+            {
+                FinishVoiceRecordingAndSubmit();
+                return;
+            }
+            if (isAiTurnActive || waitingForRecHandoff || isRecordingVoiceQuestion) return;
+
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             float s = settings.Scale;
 
@@ -3287,7 +5306,20 @@ namespace MinkyDesktopCat
             else
                 fx.AddParticle(ParticleKind.Note, catX - facing * 12f * s, catY - 56f * s, -facing * 10f, -28f, 1.2f, 10f, Color.FromArgb(255, 158, 58));
 
-            // Alternate across the 3 crisp Phase 1 preview styles
+            // If AI voice questions are enabled and at least one API key is configured, capture a short spoken question!
+            if (settings.AiEnabled && settings.AiVoiceQuestionEnabled && settings.HasAnyAiKey() && source != "tray")
+            {
+                StopOngoingTts();
+                if (voiceWake != null) voiceWake.Pause();
+                TrySpeak(CatVoiceKind.Trill, true);
+                fx.ShowAgentBubble("Listening\u2026", 8.0f, false);
+                isAiTurnActive = true;
+                waitingForRecHandoff = true;
+                recHandoffTimer = 0.16f;
+                return;
+            }
+
+            // Otherwise keep the exact fast v2.0.0 WaveHi + "Hi!" greeting!
             int mode = wakePreviewCounter % 3;
             wakePreviewCounter++;
             if (mode == 0)
@@ -3298,9 +5330,85 @@ namespace MinkyDesktopCat
                 fx.ShowAgentBubble("Hi!", 2.5f, true);
 
             if (settings.VoiceReplyEnabled)
-                SpeakAgentReply("Hi!");
+                SpeakAgentReply("Hi!", false);
             else
                 TrySpeak(CatVoiceKind.Trill, true);
+        }
+
+        private void FinishVoiceRecordingAndSubmit()
+        {
+            if (!isRecordingVoiceQuestion) return;
+            isRecordingVoiceQuestion = false;
+            string wavPath = recTempWavPath;
+            recTempWavPath = "";
+            if (string.IsNullOrEmpty(wavPath))
+                wavPath = Path.Combine(Path.GetTempPath(), "minky_q_" + Guid.NewGuid().ToString("N") + ".wav");
+
+            byte[] wavBytes = null;
+            bool ok = false;
+            try
+            {
+                ok = voiceRecorder.StopAndSave(wavPath);
+                if (ok)
+                    wavBytes = File.ReadAllBytes(wavPath);
+            }
+            catch
+            {
+                ok = false;
+                wavBytes = null;
+            }
+            finally
+            {
+                try { if (File.Exists(wavPath)) File.Delete(wavPath); } catch { }
+            }
+
+            if (!ok || wavBytes == null || wavBytes.Length <= 1000)
+            {
+                isAiTurnActive = false;
+                fx.ShowAgentBubble("Didn't catch that.", 2.6f, false);
+                ttsResumeDelay = 0.35f;
+                return;
+            }
+
+            fx.ShowAgentBubble("Thinking\u2026", 14.0f, false);
+            aiRouter.AskAudioAsync(settings, wavBytes, statsHelper.CpuPercent, statsHelper.RamPercent, delegate(AiResponse res)
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            isAiTurnActive = false;
+                            HandleAiResponse(res, false);
+                            if (!isTtsSpeaking)
+                                ttsResumeDelay = 0.35f;
+                        }));
+                    }
+                    catch
+                    {
+                        isAiTurnActive = false;
+                        ttsResumeDelay = 0.35f;
+                    }
+                }
+                else
+                {
+                    isAiTurnActive = false;
+                }
+            });
+        }
+
+        private void AbortVoiceRecording()
+        {
+            waitingForRecHandoff = false;
+            isRecordingVoiceQuestion = false;
+            recHandoffTimer = 0f;
+            voiceRecorder.Abort();
+            if (!string.IsNullOrEmpty(recTempWavPath))
+            {
+                try { if (File.Exists(recTempWavPath)) File.Delete(recTempWavPath); } catch { }
+                recTempWavPath = "";
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -3311,6 +5419,17 @@ namespace MinkyDesktopCat
                 try { NativeMethods.UnregisterHotKey(Handle, WakeHotKeyId); } catch { }
                 hotKeyRegistered = false;
             }
+            if (chatHotKeyRegistered)
+            {
+                try { NativeMethods.UnregisterHotKey(Handle, ChatHotKeyId); } catch { }
+                chatHotKeyRegistered = false;
+            }
+            if (askForm != null && !askForm.IsDisposed)
+            {
+                try { askForm.Close(); askForm.Dispose(); } catch { }
+                askForm = null;
+            }
+            try { oneCoreVoice.Dispose(); } catch { }
             if (speechSynth != null)
             {
                 try { speechSynth.SpeakCompleted -= OnSpeakCompleted; } catch { }
@@ -3318,6 +5437,7 @@ namespace MinkyDesktopCat
                 try { speechSynth.Dispose(); } catch { }
                 speechSynth = null;
             }
+            AbortVoiceRecording();
             if (voiceWake != null)
             {
                 voiceWake.Dispose();
@@ -3508,6 +5628,8 @@ namespace MinkyDesktopCat
                     if (isPausedFullscreen)
                     {
                         if (state == CatState.GrabCursorRun) ReleaseCursorGrab(false);
+                        AbortVoiceRecording();
+                        isAiTurnActive = false;
                         if (voiceWake != null) voiceWake.Pause();
                         Visible = false;
                         fx.Visible = false;
@@ -3562,11 +5684,80 @@ namespace MinkyDesktopCat
             if (voicePurrCooldown > 0f) voicePurrCooldown -= dt;
             if (voicePeekCooldown > 0f) voicePeekCooldown -= dt;
             if (voiceWakeCooldown > 0f) voiceWakeCooldown -= dt;
-            if (!isTtsSpeaking && ttsResumeDelay > 0f)
+            if (!isTtsSpeaking && !isAiTurnActive && !isRecordingVoiceQuestion && !waitingForRecHandoff && ttsResumeDelay > 0f)
             {
                 ttsResumeDelay -= dt;
                 if (ttsResumeDelay <= 0f && voiceWake != null && settings.VoiceWakeEnabled && !isPausedFullscreen)
                     voiceWake.Resume();
+            }
+            voiceWatchdogTimer -= dt;
+            if (voiceWatchdogTimer <= 0f)
+            {
+                voiceWatchdogTimer = 2.0f;
+                if (voiceWake != null && settings.VoiceWakeEnabled && !isPausedFullscreen &&
+                    !isTtsSpeaking && !isAiTurnActive && !isRecordingVoiceQuestion && !waitingForRecHandoff)
+                {
+                    voiceWake.EnsureListening();
+                }
+            }
+            if (waitingForRecHandoff)
+            {
+                recHandoffTimer -= dt;
+                if (recHandoffTimer <= 0f)
+                {
+                    waitingForRecHandoff = false;
+                    recTempWavPath = Path.Combine(Path.GetTempPath(), "minky_q_" + Guid.NewGuid().ToString("N") + ".wav");
+                    if (voiceRecorder.StartRecording())
+                    {
+                        isRecordingVoiceQuestion = true;
+                        recElapsed = 0f;
+                        recSilenceTimer = 0f;
+                        recPollTimer = 0.12f;
+                        recSawSpeech = false;
+                        recLevelSupported = true;
+                    }
+                    else
+                    {
+                        isAiTurnActive = false;
+                        wakeStatusNote = "Mic error rc=" + voiceRecorder.LastErrorCode;
+                        fx.ShowAgentBubble("Mic unavailable.", 2.6f, false);
+                        ttsResumeDelay = 0.35f;
+                    }
+                }
+            }
+            else if (isRecordingVoiceQuestion)
+            {
+                recElapsed += dt;
+                recPollTimer -= dt;
+                if (recPollTimer <= 0f)
+                {
+                    recPollTimer = 0.12f;
+                    int lvl;
+                    if (recLevelSupported && voiceRecorder.TryGetLevel(out lvl))
+                    {
+                        if (lvl >= 18)
+                        {
+                            recSawSpeech = true;
+                            recSilenceTimer = 0f;
+                        }
+                        else if (recSawSpeech && lvl < 14)
+                        {
+                            recSilenceTimer += 0.12f;
+                            if (recSilenceTimer >= 1.2f)
+                            {
+                                FinishVoiceRecordingAndSubmit();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        recLevelSupported = false;
+                    }
+                }
+                if (isRecordingVoiceQuestion && recElapsed >= (recLevelSupported ? 6.0f : 5.5f))
+                {
+                    FinishVoiceRecordingAndSubmit();
+                }
             }
             if (turnCooldown > 0f) turnCooldown -= dt;
             if (happyBlinkTimer > 0f) happyBlinkTimer -= dt;
@@ -4088,12 +6279,16 @@ namespace MinkyDesktopCat
                 string roomLabel = (currentRoomHwnd == IntPtr.Zero) ? "Desktop Home" : ("Room 0x" + currentRoomHwnd.ToString("X"));
                 fx.DebugVisible = true;
                 string voiceInfo = (voiceWake != null)
-                    ? ("Voice: " + voiceWake.StatusText + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
+                    ? ("Voice: " + voiceWake.StatusText + " [lvl=" + voiceWake.LiveAudioLevel + "]" + (voiceWake.LastHeardPhrase.Length > 0 ? (" | Last: \"" + voiceWake.LastHeardPhrase + "\" (" + voiceWake.LastConfidence.ToString("0.00", CultureInfo.InvariantCulture) + ")") : ""))
                     : "Voice: Off";
+                string aiInfo = "AI: " + aiRouter.LastAiProvider + (aiRouter.LastAiLatencyMs > 0 ? (" (" + aiRouter.LastAiLatencyMs + "ms)") : "");
+                string ttsInfo = "TTS: " + (oneCoreVoice.IsAvailable
+                    ? ("OneCore " + oneCoreVoice.ActiveEnVoiceName)
+                    : "Legacy SAPI fallback");
                 string extraNote = (grabStatusNote.Length > 0) ? (" | " + grabStatusNote) : ((wakeStatusNote.Length > 0) ? (" | " + wakeStatusNote) : "");
                 fx.DebugText = string.Format(
-                    "{0} | State: {1} | Last: {2}{8}\n{9}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
-                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo);
+                    "{0} | State: {1} | Last: {2}{8}\n{9} | {10}\n{11}\nEnergy: {3:0}  Sleepy: {4:0}  Curious: {5:0}  Play: {6:0}  Mischief: {7:0}",
+                    roomLabel, state, lastChosenAction, energy, sleepiness, curiosity, playfulness, mischiefDrive, extraNote, voiceInfo, aiInfo, ttsInfo);
             }
             else
             {
